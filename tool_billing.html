@@ -817,7 +817,71 @@ function buildWorkbook(ExcelJSLib, cfg) {
   return wb;
 }
 
+/* ══════════════════ 暫存（2026-12-01）══════════════════
+   咖哩回報：每次重開工具，手動改過的時數／國定假日勾選全部不見，只調整一天也得整個月重來。
+   做法：每個「年月」各存一份草稿在這台裝置的瀏覽器（localStorage），改了就自動存，
+   重開或切回那個月份自動還原。純函式放這裡（不碰 DOM）才能用 node 單獨測。
+   ⚠️ 還原時一律重新驗證：localStorage 的內容不可信（舊版本、手動改過、存到一半），
+   不合法的日期列直接丟掉，不讓壞資料進到金額計算。 */
+const 暫存版本 = 1;
+const 預設主合約 = { 單價: 55200, 人數: 38, 減班時數: 0 };
+function 暫存鍵(民國年, 月) { return 'billing_draft_v' + 暫存版本 + '_' + 民國年 + '_' + String(月).padStart(2, '0'); }
+function 空項目們() { const o = {}; ITEMS.forEach(it => { o[it.no] = { days: [] }; }); return o; }
+
+function 整理日列(days, 西元, 月) {
+  const 天數 = 月天數(西元, 月);
+  const out = [];
+  (Array.isArray(days) ? days : []).forEach(x => {
+    if (!x || typeof x !== 'object') return;
+    const d = Number(x.d), 人 = Number(x.人), 時 = Number(x.時);
+    if (!Number.isInteger(d) || d < 1 || d > 天數) return;
+    if (!Number.isFinite(人) || 人 < 0 || !Number.isFinite(時) || 時 < 0) return;
+    out.push({ d, 人, 時, 假: !!x.假 });
+  });
+  return out;
+}
+
+function 是空草稿(s) {
+  const 沒日 = ITEMS.every(it => !(((s.items || {})[it.no] || {}).days || []).length);
+  const m = s.主合約 || {};
+  const 合約預設 = ['單價', '人數', '減班時數'].every(k => Number(m[k]) === 預設主合約[k]);
+  return 沒日 && !(s.臨時 || []).length && 合約預設;
+}
+
+/* 只比內容、不含儲存時間：用來判斷「跟已存的一樣就不用重存」，避免還原後立刻改寫、
+   把「上次暫存時間」刷成現在（那樣就看不出資料到底是什麼時候改的了） */
+function 草稿內容字串(s) {
+  return JSON.stringify({ 主合約: s.主合約, items: s.items, 來源: s.來源 || {}, 臨時: s.臨時 || [] });
+}
+
+function 打包暫存(s, 現在) {
+  return JSON.stringify({
+    v: 暫存版本, savedAt: 現在 || Date.now(),
+    主合約: s.主合約, items: s.items, 來源: s.來源 || {}, 臨時: s.臨時 || []
+  });
+}
+
+/* 還原：回傳 { 主合約, items, 來源, 臨時, savedAt }，壞掉或版本不符回傳 null */
+function 還原暫存(raw, 民國年, 月) {
+  if (!raw) return null;
+  let o;
+  try { o = JSON.parse(raw); } catch (e) { return null; }
+  if (!o || o.v !== 暫存版本 || typeof o.items !== 'object' || !o.items) return null;
+  const 西元 = 民國年 + 1911;
+  const items = 空項目們();
+  ITEMS.forEach(it => { items[it.no] = { days: 整理日列((o.items[it.no] || {}).days, 西元, 月) }; });
+  const m = o.主合約 || {};
+  const 數 = (v, 預設) => (Number.isFinite(Number(v)) && v !== '' && v !== null) ? Number(v) : 預設;
+  const 主合約 = { 單價: 數(m.單價, 預設主合約.單價), 人數: 數(m.人數, 預設主合約.人數), 減班時數: 數(m.減班時數, 0) };
+  const 來源 = {};
+  ITEMS.forEach(it => { if (o.來源 && (o.來源[it.no] === 'auto' || o.來源[it.no] === 'manual')) 來源[it.no] = o.來源[it.no]; });
+  const 臨時 = (Array.isArray(o.臨時) ? o.臨時 : []).filter(t => t && typeof t === 'object')
+    .map(t => ({ 名稱: typeof t.名稱 === 'string' ? t.名稱 : '', days: 整理日列(t.days, 西元, 月) }));
+  return { 主合約, items, 來源, 臨時, savedAt: Number(o.savedAt) || 0 };
+}
+
 try { if (typeof module !== 'undefined') Object.assign(module.exports, {
+  暫存鍵, 空項目們, 整理日列, 是空草稿, 草稿內容字串, 打包暫存, 還原暫存, 預設主合約,
   一般費率, 假日費率, ITEMS, ITEM_BY_NO, 總表項目名,
   算項目, 算主合約, 撈代號日期, 日期分行, 依時數分組, 月天數, 附表內容_, 附表分組內容_, 依日聚合_, 時段文字_,
   buildWorkbook, 位移, 公式
@@ -1040,20 +1104,68 @@ function App() {
      不用每次自己改。（2026-08-09 依實際作業時間調整） */
   const 今 = new Date();
   const 上月 = new Date(今.getFullYear(), 今.getMonth() - 1, 1);
-  const [民國年, set民國年] = useState(上月.getFullYear() - 1911);
-  const [月, set月] = useState(上月.getMonth() + 1);
-  const [主合約, set主合約] = useState({ 單價: 55200, 人數: 38, 減班時數: 0 });
-  const [items, setItems] = useState(() => {
-    const o = {}; ITEMS.forEach(it => o[it.no] = { days: [] }); return o;
-  });
-  const [來源, set來源] = useState({});      // {項次: 'auto'|'manual'}
-  const [臨時, set臨時] = useState([]);
+  /* 2026-12-01 暫存：每個年月各存一份草稿在這台裝置，開起來自動還原（見上方「暫存」純函式）。
+     localStorage 可能不能用（無痕視窗、被封鎖），所以每次讀寫都包 try/catch，讀不到就當沒草稿。 */
+  const 讀草稿 = (年, 月_) => {
+    try { return 還原暫存(localStorage.getItem(暫存鍵(年, 月_)), 年, 月_); } catch (e) { return null; }
+  };
+  const 預設年 = 上月.getFullYear() - 1911, 預設月 = 上月.getMonth() + 1;
+  const [初始] = useState(() => 讀草稿(預設年, 預設月));
+  const [民國年, set民國年] = useState(預設年);
+  const [月, set月] = useState(預設月);
+  const [主合約, set主合約] = useState(初始 ? 初始.主合約 : Object.assign({}, 預設主合約));
+  const [items, setItems] = useState(() => 初始 ? 初始.items : 空項目們());
+  const [來源, set來源] = useState(初始 ? 初始.來源 : {});      // {項次: 'auto'|'manual'}
+  const [臨時, set臨時] = useState(初始 ? 初始.臨時 : []);
+  const [暫存時間, set暫存時間] = useState(初始 ? 初始.savedAt : 0);
+  const [已還原, set已還原] = useState(!!初始);
+  const [暫存失敗, set暫存失敗] = useState(false);
   const [busy, setBusy] = useState(false);
   const [班表狀態, set班表狀態] = useState(null);
   const [展開, set展開] = useState(null);
   const [預覽開, set預覽開] = useState(false);
   const [toast, setToast] = useState(null);
   const 提示 = (text, type) => { setToast({ text, type: type || 'ok' }); setTimeout(() => setToast(null), 2600); };
+
+  /* 換年月＝整組資料一起換成那個月的草稿（沒有就清空）。
+     原本只改年月、資料留著，結果 11 月的日期會被當成 12 月的資料帶進去；
+     現在上一個月的內容已經自動存好，切回去會原樣還原，不會因為手滑改到月份就遺失。 */
+  function 換月(新年, 新月) {
+    const d = (新年 > 0 && 新月 >= 1 && 新月 <= 12) ? 讀草稿(新年, 新月) : null;
+    set民國年(新年); set月(新月);
+    set主合約(d ? d.主合約 : Object.assign({}, 預設主合約));
+    setItems(d ? d.items : 空項目們());
+    set來源(d ? d.來源 : {}); set臨時(d ? d.臨時 : []);
+    set班表狀態(null); set展開(null);
+    set已還原(!!d); set暫存時間(d ? d.savedAt : 0);
+  }
+
+  /* 有改動就自動存。沒資料（全空）時不存、並移除舊草稿，免得留一堆空殼；
+     內容跟已存的一樣就跳過，不刷新時間。 */
+  useEffect(() => {
+    if (!(民國年 > 0) || 月 < 1 || 月 > 12) return;
+    const st = { 主合約, items, 來源, 臨時 };
+    try {
+      const key = 暫存鍵(民國年, 月);
+      if (是空草稿(st)) { localStorage.removeItem(key); return; }
+      const 舊 = 還原暫存(localStorage.getItem(key), 民國年, 月);
+      if (舊 && 草稿內容字串(舊) === 草稿內容字串(st)) return;
+      const now = Date.now();
+      localStorage.setItem(key, 打包暫存(st, now));
+      set暫存時間(now); set暫存失敗(false);
+    } catch (e) { set暫存失敗(true); }
+  }, [民國年, 月, 主合約, items, 來源, 臨時]);
+
+  function 清除暫存() {
+    if (!window.confirm('要清除 ' + 民國年 + ' 年 ' + 月 + ' 月的暫存嗎？\n你手動改過的時數和國定假日勾選會全部消失，無法復原。')) return;
+    try { localStorage.removeItem(暫存鍵(民國年, 月)); } catch (e) {}
+    換月(民國年, 月);
+    提示('已清除暫存');
+  }
+  const 暫存時間文字 = ts => {
+    const d = new Date(ts);
+    return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  };
 
   const 結果 = useMemo(() => {
     const o = {}; ITEMS.forEach(it => o[it.no] = 算項目(items[it.no].days)); return o;
@@ -1068,7 +1180,7 @@ function App() {
   async function 讀班表() {
     // 已經有資料才問：重讀會整批覆蓋，手動改過的時數/假日勾選都會不見
     const 已有 = ITEMS.some(it => (items[it.no].days || []).length);
-    if (已有 && !window.confirm('重新讀取會覆蓋掉目前所有項目的資料，包含你手動改過的時數和國定假日勾選。要繼續嗎？')) return;
+    if (已有 && !window.confirm('重新讀取會覆蓋掉目前所有項目的資料，包含你手動改過的時數和國定假日勾選（暫存也會一起被取代）。要繼續嗎？')) return;
     setBusy(true); set班表狀態(null);
     try {
       /* 2026-08-09 改：原本讀 action=getSchedule（永遠只回「目前線上」那份），
@@ -1167,6 +1279,20 @@ function App() {
         h('div', { className: 'title-sub' }, 'TIANYING SECURITY · BILLING')),
       h('div', { style: { width: '86px' } })),
 
+    /* 暫存狀態：改動會自動存在這台裝置，重開自動還原 */
+    h('div', { className: 'alert ' + (暫存失敗 ? 'alert-warn' : 'alert-ok'), style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
+      h('div', { style: { flex: '1 1 200px', lineHeight: 1.6 } },
+        暫存失敗
+          ? '⚠ 這台裝置無法暫存（可能是無痕視窗或瀏覽器封鎖儲存），關掉頁面資料就會消失，記得先下載。'
+          : (已還原 && 暫存時間
+              ? '💾 已還原 ' + 民國年 + ' 年 ' + 月 + ' 月的上次暫存（' + 暫存時間文字(暫存時間) + '），不用重新編輯。'
+              : (暫存時間
+                  ? '💾 已自動暫存（' + 暫存時間文字(暫存時間) + '）。重開會自動還原，只存在這台裝置。'
+                  : '💾 改動會自動暫存在這台裝置，重開不用重新編輯。'))),
+      暫存時間 && !暫存失敗
+        ? h('button', { className: 'btn btn-ghost btn-sm', onClick: 清除暫存 }, h('i', { className: 'ti ti-trash' }), '清除暫存')
+        : null),
+
     /* 步驟一 */
     h('div', { className: 'card' },
       h('div', { className: 'step-head' },
@@ -1174,9 +1300,9 @@ function App() {
         h('div', { className: 'step-title' }, '基本設定')),
       h('div', { className: 'row' },
         h('div', { className: 'field' }, h('label', null, '民國年'),
-          h('input', { type: 'number', value: 民國年, onChange: e => set民國年(parseInt(e.target.value) || 0) })),
+          h('input', { type: 'number', value: 民國年, onChange: e => 換月(parseInt(e.target.value) || 0, 月) })),
         h('div', { className: 'field' }, h('label', null, '月份'),
-          h('select', { value: 月, onChange: e => set月(parseInt(e.target.value)) },
+          h('select', { value: 月, onChange: e => 換月(民國年, parseInt(e.target.value)) },
             ...Array.from({ length: 12 }, (_, i) => h('option', { key: i, value: i + 1 }, (i + 1) + ' 月'))))),
       h('div', { className: 'row' },
         h('div', { className: 'field' }, h('label', null, '合約單價'),
