@@ -145,6 +145,8 @@ select{appearance:none;background-image:linear-gradient(45deg,transparent 50%,va
    ════════════════════════════════════════════════════════════════════ */
 
 /* 班表 GAS（與 index.html 的 asUrl 同一支，action=getSchedule 可取整月班表） */
+// 雲端暫存走主 App 的 GAS（跟首頁讀公告、站內通知同一支，用登入通行證驗身分）
+const ACCOUNT_GAS_URL = 'https://script.google.com/macros/s/AKfycbxEVBHseDpLWiWe4d8kLcCHbVFiKAK9wyoLwqNkt59PS4vPCY9QfG0_wiDJf2coO3zMcg/exec';
 const SCHEDULE_GAS_URL = 'https://script.google.com/macros/s/AKfycbzs56InZLeaHiRJhy1alNfQwDyH0mXEV9t_WJxzfjTjIhf68DHgMiWVQvVG6vKrRZ2x1w/exec';
 
 const 一般費率 = 270;
@@ -880,7 +882,62 @@ function 還原暫存(raw, 民國年, 月) {
   return { 主合約, items, 來源, 臨時, savedAt: Number(o.savedAt) || 0 };
 }
 
+/* ══════════════════ 雲端同步（2026-12-01）══════════════════
+   咖哩要求暫存跨裝置同步。本機草稿照舊（離線也能用、速度快），再加一層雲端：
+   存在主 App 試算表的「請款暫存」分頁，每個年月一列，帶「版本」做衝突偵測。
+   核心原則：**絕不默默用一邊蓋掉另一邊**。兩邊都改過、內容又不同＝請使用者選。
+   以下全是純函式（不碰 DOM／網路），同步的所有分支都能用 node 窮舉測。 */
+function 年月鍵(民國年, 月) { return 民國年 + '-' + String(月).padStart(2, '0'); }
+function 可雲端同步(民國年, 月) {
+  return Number.isInteger(民國年) && 民國年 >= 100 && 民國年 <= 199 && Number.isInteger(月) && 月 >= 1 && 月 <= 12;
+}
+function 同步資訊鍵(民國年, 月) { return 'billing_sync_v1_' + 民國年 + '_' + String(月).padStart(2, '0'); }
+
+/* 把畫面狀態整理成「標準草稿」（走一遍打包→還原，丟掉壞資料、鍵順序固定），
+   本機跟雲端的內容都用同一套標準比，才不會因為鍵順序不同被誤判成「兩邊不一樣」。
+   全空回傳 null。 */
+function 標準草稿(st, 民國年, 月) {
+  const r = 還原暫存(打包暫存(st, 0), 民國年, 月);
+  return (!r || 是空草稿(r)) ? null : r;
+}
+function 本地內容字串(st, 民國年, 月) {
+  const r = 標準草稿(st, 民國年, 月);
+  return r ? 草稿內容字串(r) : '';
+}
+/* 雲端存的字串 → { ok, 內容 }。空字串＝被清除（ok）；有字但還原不了＝格式異常（not ok，
+   呼叫端不可拿它去覆蓋或被它覆蓋）。 */
+function 雲端內容正規化(raw, 民國年, 月) {
+  if (!raw) return { ok: true, 內容: '' };
+  const r = 還原暫存(raw, 民國年, 月);
+  if (!r) return { ok: false, 內容: '' };
+  return { ok: true, 內容: 是空草稿(r) ? '' : 草稿內容字串(r) };
+}
+/* 同步決策。
+   local = { 內容, 已同步內容, baseRev }：這台目前內容／上次同步成功時的內容／當時的雲端版本
+   cloud = { 內容, rev }：雲端現在的內容與版本（rev 0＝雲端從沒存過）
+   回傳：none 不用動｜push 上傳這台｜pull 載入雲端｜adopt 兩邊其實一樣只更新版本｜conflict 請使用者選 */
+function 決定同步動作(local, cloud) {
+  const 髒 = local.內容 !== local.已同步內容;      // 上次同步後這台有改過
+  const 雲版 = Number(cloud.rev) || 0;
+  // 雲端版本比我們記得的還舊（例如雲端分頁被刪掉重建）：雲端不可信，有內容就補傳回去，
+  // 這台是唯一的備份，不能被「雲端是空的」拉去清掉
+  if (雲版 < local.baseRev) return local.內容 === '' ? 'adopt' : 'push';
+  if (雲版 === local.baseRev) return 髒 ? 'push' : 'none';
+  // 雲端被別台改過
+  if (!髒) return 'pull';
+  if (local.內容 === cloud.內容) return 'adopt';
+  return 'conflict';
+}
+/* 草稿的總金額（衝突時兩邊並排比較，讓人一眼看出差多少） */
+function 草稿總金額(r) {
+  if (!r) return 0;
+  const mc = 算主合約(r.主合約.單價, r.主合約.人數, r.主合約.減班時數);
+  return mc.金額 + ITEMS.reduce((sum, it) => sum + 算項目(((r.items || {})[it.no] || {}).days).金額, 0)
+    + (r.臨時 || []).reduce((sum, t) => sum + 算項目(t.days).金額, 0);
+}
+
 try { if (typeof module !== 'undefined') Object.assign(module.exports, {
+  年月鍵, 可雲端同步, 同步資訊鍵, 標準草稿, 本地內容字串, 雲端內容正規化, 決定同步動作, 草稿總金額,
   暫存鍵, 空項目們, 整理日列, 是空草稿, 草稿內容字串, 打包暫存, 還原暫存, 預設主合約,
   一般費率, 假日費率, ITEMS, ITEM_BY_NO, 總表項目名,
   算項目, 算主合約, 撈代號日期, 日期分行, 依時數分組, 月天數, 附表內容_, 附表分組內容_, 依日聚合_, 時段文字_,
@@ -891,12 +948,36 @@ try { if (typeof module !== 'undefined') Object.assign(module.exports, {
    以下為畫面（React 18.3.1，不經 Babel，統一用 h() 建元素）
    ════════════════════════════════════════════════════════════════ */
 if (typeof window !== 'undefined' && window.React) {
-const { useState, useEffect, useMemo } = React;
+const { useState, useEffect, useMemo, useRef } = React;
 const h = React.createElement;
 
 /* 工號沿用主控台傳來的 ?empId=，返回時要帶回去（天鷹規範：工號不可遺失） */
 const EMP_ID = new URLSearchParams(location.search).get('empId') || '';
 const 返回網址 = 'index.html' + (EMP_ID ? ('?empId=' + encodeURIComponent(EMP_ID)) : '');
+
+/* 雲端暫存的網路層：登入通行證沿用主控台存的（跟其他工具同一把），所有失敗都轉成
+   { status:'err', code } 回傳，呼叫端只要分辨 code，不用到處 try/catch。 */
+function 取通行證() { try { return localStorage.getItem('hsh_auth_token') || ''; } catch (e) { return ''; } }
+async function 呼叫雲端(action, data) {
+  try {
+    const res = await fetch(ACCOUNT_GAS_URL, { method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'action=' + action + '&data=' + encodeURIComponent(JSON.stringify(data)) });
+    return await res.json();
+  } catch (e) {
+    return { status: 'err', code: 'NET', msg: '連不上雲端' };   // 離線／逾時／回傳不是 JSON（Google 的錯誤頁）
+  }
+}
+function 讀本機同步資訊(y, m) {
+  try {
+    const o = JSON.parse(localStorage.getItem(同步資訊鍵(y, m)) || 'null');
+    if (o && Number.isFinite(o.rev) && typeof o.內容 === 'string') return { rev: o.rev, 內容: o.內容 };
+  } catch (e) {}
+  return { rev: 0, 內容: '' };
+}
+function 寫本機同步資訊(y, m, info) {
+  try { localStorage.setItem(同步資訊鍵(y, m), JSON.stringify(info)); } catch (e) {}
+}
 
 function Toast({ msg }) {
   if (!msg) return null;
@@ -1120,6 +1201,14 @@ function App() {
   const [暫存時間, set暫存時間] = useState(初始 ? 初始.savedAt : 0);
   const [已還原, set已還原] = useState(!!初始);
   const [暫存失敗, set暫存失敗] = useState(false);
+  /* 雲端同步狀態。狀態：idle｜syncing｜ok｜off(沒登入)｜offline(連不上/異常)｜denied(通行證失效或沒權限)｜conflict */
+  const [雲端, set雲端] = useState({ 狀態: 'idle', 訊息: '', 時間: 0 });
+  const [衝突, set衝突] = useState(null);   // { y, m, draft, rev, updatedAt, updatedBy }：雲端那份
+  const 最新 = useRef(null);                   // 同步引擎永遠讀這個，不讀會過期的閉包
+  const 旗 = useRef({ 進行中: false, 要再跑: false, 停用: false, 衝突: false });
+  const 記憶同步 = useRef({});                 // localStorage 不能用時，頁面開著期間靠它記得「同步到第幾版」
+  const 同步函式 = useRef(null);
+  const 首次 = useRef(true);
   const [busy, setBusy] = useState(false);
   const [班表狀態, set班表狀態] = useState(null);
   const [展開, set展開] = useState(null);
@@ -1138,6 +1227,8 @@ function App() {
     set來源(d ? d.來源 : {}); set臨時(d ? d.臨時 : []);
     set班表狀態(null); set展開(null);
     set已還原(!!d); set暫存時間(d ? d.savedAt : 0);
+    // 換月就放下這個月的衝突提示；回來時會依「有沒有未同步改動／雲端版本」重新判斷，不會漏
+    旗.current.衝突 = false; set衝突(null);
   }
 
   /* 有改動就自動存。沒資料（全空）時不存、並移除舊草稿，免得留一堆空殼；
@@ -1156,8 +1247,133 @@ function App() {
     } catch (e) { set暫存失敗(true); }
   }, [民國年, 月, 主合約, items, 來源, 臨時]);
 
+  /* ══════ 雲端同步引擎（2026-12-01）══════
+     每次同步＝先讀雲端，再用純函式「決定同步動作」決定：不用動／上傳／載入／採用／衝突。
+     只有「這台沒有未同步改動」才會自動載入雲端內容；這台有改動又跟雲端不同，一律停下來讓人選。 */
+  const 取同步資訊 = (y, m) => 記憶同步.current[年月鍵(y, m)] || 讀本機同步資訊(y, m);
+  const 存同步資訊 = (y, m, info) => { 記憶同步.current[年月鍵(y, m)] = info; 寫本機同步資訊(y, m, info); };
+
+  function 套用雲端內容(raw, y, m) {
+    const r = raw ? 還原暫存(raw, y, m) : null;
+    set主合約(r ? r.主合約 : Object.assign({}, 預設主合約));
+    setItems(r ? r.items : 空項目們());
+    set來源(r ? r.來源 : {}); set臨時(r ? r.臨時 : []);
+    set班表狀態(null); set展開(null); set已還原(false);
+  }
+  function 處理雲端錯誤(r) {
+    const F = 旗.current, code = r && r.code;
+    if (code === 'INVALID' || code === 'ROLE') {          // 通行證失效／沒權限：這次開啟期間不再重試
+      F.停用 = true;
+      set雲端({ 狀態: 'denied', 訊息: ((r && r.msg) || '無法雲端同步') + '（目前只存在這台裝置）', 時間: 0 });
+    } else if (r && /未知 action/.test(r.msg || '')) {      // 後端還沒更新到有這個功能
+      F.停用 = true;
+      set雲端({ 狀態: 'offline', 訊息: '雲端同步還沒啟用（後端尚未更新），目前只存在這台裝置。', 時間: 0 });
+    } else if (code === 'TOO_BIG') {
+      set雲端({ 狀態: 'offline', 訊息: '內容太大，無法同步到雲端（這台照常暫存）。', 時間: 0 });
+    } else {                                                // 離線／伺服器忙：改動先存本機，之後自動補傳
+      set雲端({ 狀態: 'offline', 訊息: '雲端暫時連不上，改動先存在這台，連上後會自動補傳。', 時間: 0 });
+    }
+  }
+  function 進入衝突(y, m, r) {
+    旗.current.衝突 = true;
+    set衝突({ y, m, draft: r.draft || '', rev: Number(r.rev) || 0, updatedAt: r.updatedAt || '', updatedBy: r.updatedBy || '' });
+    set雲端({ 狀態: 'conflict', 訊息: '', 時間: 0 });
+  }
+
+  async function 同步現在() {
+    const F = 旗.current;
+    if (F.停用 || F.衝突) return;
+    if (F.進行中) { F.要再跑 = true; return; }
+    const y = 最新.current.民國年, m = 最新.current.月;
+    if (!可雲端同步(y, m)) { set雲端({ 狀態: 'idle', 訊息: '', 時間: 0 }); return; }
+    const token = 取通行證();
+    if (!token) { set雲端({ 狀態: 'off', 訊息: '', 時間: 0 }); return; }
+    F.進行中 = true;
+    const ym = 年月鍵(y, m);
+    const 還在同月 = () => 最新.current.民國年 === y && 最新.current.月 === m;
+    try {
+      set雲端(p => p.狀態 === 'ok' ? p : { 狀態: 'syncing', 訊息: '', 時間: 0 });
+      const c = await 呼叫雲端('getBillingDraft', { token, ym });
+      if (!還在同月()) return;                               // 讀的途中換月了：這份結果作廢，換月那邊會重跑
+      if (c.status !== 'ok') { 處理雲端錯誤(c); return; }
+      const 現 = 最新.current;
+      const st = { 主合約: 現.主合約, items: 現.items, 來源: 現.來源, 臨時: 現.臨時 };
+      const 標準 = 標準草稿(st, y, m);
+      const 本地 = 標準 ? 草稿內容字串(標準) : '';
+      const meta = 取同步資訊(y, m);
+      const 雲 = 雲端內容正規化(c.draft, y, m);
+      if (!雲.ok) { set雲端({ 狀態: 'offline', 訊息: '雲端的暫存資料格式異常，已略過同步（這台的資料不受影響）。', 時間: 0 }); return; }
+      const 雲版 = Number(c.rev) || 0;
+      const 動作 = 決定同步動作({ 內容: 本地, 已同步內容: meta.內容, baseRev: meta.rev }, { 內容: 雲.內容, rev: 雲版 });
+      if (動作 === 'none') {
+        set雲端({ 狀態: 'ok', 訊息: '', 時間: Date.now() });
+      } else if (動作 === 'adopt') {
+        存同步資訊(y, m, { rev: 雲版, 內容: 本地 });
+        set雲端({ 狀態: 'ok', 訊息: '', 時間: Date.now() });
+      } else if (動作 === 'pull') {
+        套用雲端內容(c.draft, y, m);
+        存同步資訊(y, m, { rev: 雲版, 內容: 雲.內容 });
+        set雲端({ 狀態: 'ok', 訊息: '已載入' + (c.updatedBy || '另一台裝置') + (c.updatedAt ? '（' + c.updatedAt.slice(5, 16) + '）' : '') + '存的最新內容。', 時間: Date.now() });
+        提示('已載入雲端最新內容');
+      } else if (動作 === 'conflict') {
+        進入衝突(y, m, c);
+      } else {                                                // push
+        const r = await 呼叫雲端('saveBillingDraft', { token, ym, draft: 標準 ? 打包暫存(標準, Date.now()) : '', baseRev: 雲版 });
+        if (r.status === 'ok') {
+          存同步資訊(y, m, { rev: Number(r.rev) || 雲版 + 1, 內容: 本地 });
+          if (還在同月()) set雲端({ 狀態: 'ok', 訊息: '', 時間: Date.now() });
+        } else if (r.status === 'conflict') {                 // 讀完到寫入之間，另一台剛好存了
+          if (還在同月()) 進入衝突(y, m, r);
+        } else if (還在同月()) {
+          處理雲端錯誤(r);
+        }
+      }
+    } finally {
+      F.進行中 = false;
+      if (F.要再跑) { F.要再跑 = false; setTimeout(() => { if (同步函式.current) 同步函式.current(); }, 0); }
+    }
+  }
+  同步函式.current = 同步現在;
+
+  function 衝突用雲端() {
+    const k = 衝突; if (!k) return;
+    const 雲 = 雲端內容正規化(k.draft, k.y, k.m);
+    套用雲端內容(雲.ok ? k.draft : '', k.y, k.m);
+    存同步資訊(k.y, k.m, { rev: k.rev, 內容: 雲.ok ? 雲.內容 : '' });
+    旗.current.衝突 = false; set衝突(null);
+    set雲端({ 狀態: 'ok', 訊息: '', 時間: Date.now() });
+    提示('已載入雲端版本');
+  }
+  function 衝突用本機() {
+    const k = 衝突; if (!k) return;
+    // 把「已同步內容」設成不可能相等的值，下一輪一定判成「這台有改動」，用雲端現在的版本號上傳
+    存同步資訊(k.y, k.m, { rev: k.rev, 內容: '\u0000' });
+    旗.current.衝突 = false; set衝突(null);
+    set雲端({ 狀態: 'syncing', 訊息: '', 時間: 0 });
+    setTimeout(() => { if (同步函式.current) 同步函式.current(); }, 0);
+  }
+
+  最新.current = { 民國年, 月, 主合約, items, 來源, 臨時 };
+  const 內容字串 = useMemo(() => 本地內容字串({ 主合約, items, 來源, 臨時 }, 民國年, 月), [主合約, items, 來源, 臨時, 民國年, 月]);
+  // 開頁／換月：馬上對一次雲端
+  useEffect(() => { if (同步函式.current) 同步函式.current(); }, [民國年, 月]);
+  // 改動：停 1.5 秒沒再動才上傳（連續輸入不會每個字都傳）
+  useEffect(() => {
+    if (首次.current) { 首次.current = false; return; }
+    const tmr = setTimeout(() => { if (同步函式.current) 同步函式.current(); }, 1500);
+    return () => clearTimeout(tmr);
+  }, [內容字串]);
+  // 切回這個分頁／每 60 秒：撈一次雲端（別台改了就會載入；先前連不上的改動也在這裡補傳）
+  useEffect(() => {
+    const 看 = () => { if (document.visibilityState === 'visible' && 同步函式.current) 同步函式.current(); };
+    document.addEventListener('visibilitychange', 看);
+    const iv = setInterval(看, 60000);
+    return () => { document.removeEventListener('visibilitychange', 看); clearInterval(iv); };
+  }, []);
+
   function 清除暫存() {
-    if (!window.confirm('要清除 ' + 民國年 + ' 年 ' + 月 + ' 月的暫存嗎？\n你手動改過的時數和國定假日勾選會全部消失，無法復原。')) return;
+    if (!window.confirm('要清除 ' + 民國年 + ' 年 ' + 月 + ' 月的暫存嗎？\n你手動改過的時數和國定假日勾選會全部消失，無法復原。'
+      + (雲端.狀態 === 'ok' ? '\n雲端的暫存也會一起清掉，其他裝置同步後也會變空。' : ''))) return;
     try { localStorage.removeItem(暫存鍵(民國年, 月)); } catch (e) {}
     換月(民國年, 月);
     提示('已清除暫存');
@@ -1166,6 +1382,14 @@ function App() {
     const d = new Date(ts);
     return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
   };
+  const 雲端行 = (() => {
+    const 時 = 雲端.時間 ? 暫存時間文字(雲端.時間) : '';
+    if (雲端.狀態 === 'ok') return { warn: false, t: '☁ 已同步到雲端（' + 時 + '），換手機或電腦開啟也是這份內容。' + (雲端.訊息 ? '\n' + 雲端.訊息 : '') };
+    if (雲端.狀態 === 'syncing') return { warn: false, t: '☁ 雲端同步中…' };
+    if (雲端.狀態 === 'off') return { warn: true, t: '☁ 還沒登入，雲端同步未啟用，目前只存在這台裝置。請從主選單進入本工具。' };
+    if (雲端.狀態 === 'denied' || 雲端.狀態 === 'offline') return { warn: true, t: '☁ ' + 雲端.訊息 };
+    return null;   // idle／conflict（衝突有專屬提示）
+  })();
 
   const 結果 = useMemo(() => {
     const o = {}; ITEMS.forEach(it => o[it.no] = 算項目(items[it.no].days)); return o;
@@ -1279,19 +1503,33 @@ function App() {
         h('div', { className: 'title-sub' }, 'TIANYING SECURITY · BILLING')),
       h('div', { style: { width: '86px' } })),
 
-    /* 暫存狀態：改動會自動存在這台裝置，重開自動還原 */
+    /* 暫存狀態：本機草稿＋雲端同步狀態 */
     h('div', { className: 'alert ' + (暫存失敗 ? 'alert-warn' : 'alert-ok'), style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
       h('div', { style: { flex: '1 1 200px', lineHeight: 1.6 } },
-        暫存失敗
+        h('div', null, 暫存失敗
           ? '⚠ 這台裝置無法暫存（可能是無痕視窗或瀏覽器封鎖儲存），關掉頁面資料就會消失，記得先下載。'
           : (已還原 && 暫存時間
               ? '💾 已還原 ' + 民國年 + ' 年 ' + 月 + ' 月的上次暫存（' + 暫存時間文字(暫存時間) + '），不用重新編輯。'
               : (暫存時間
-                  ? '💾 已自動暫存（' + 暫存時間文字(暫存時間) + '）。重開會自動還原，只存在這台裝置。'
-                  : '💾 改動會自動暫存在這台裝置，重開不用重新編輯。'))),
+                  ? '💾 已自動暫存（' + 暫存時間文字(暫存時間) + '）。重開會自動還原。'
+                  : '💾 改動會自動暫存，重開不用重新編輯。'))),
+        雲端行 && h('div', { style: { marginTop: '4px', whiteSpace: 'pre-line', color: 雲端行.warn ? '#FB923C' : undefined } }, 雲端行.t)),
       暫存時間 && !暫存失敗
         ? h('button', { className: 'btn btn-ghost btn-sm', onClick: 清除暫存 }, h('i', { className: 'ti ti-trash' }), '清除暫存')
         : null),
+
+    /* 衝突：雲端跟這台各改了一份，絕不默默蓋掉其中一邊，讓人選 */
+    衝突 && h('div', { className: 'alert alert-err' },
+      h('div', { style: { fontWeight: 700, marginBottom: '6px' } }, '⚠ ' + 民國年 + ' 年 ' + 月 + ' 月的內容，雲端跟這台不一樣'),
+      h('div', { style: { lineHeight: 1.7, marginBottom: '10px' } },
+        '雲端版本是' + (衝突.updatedBy || '另一台裝置') + (衝突.updatedAt ? '於 ' + 衝突.updatedAt.slice(5, 16) : '') + ' 存的，總計 $'
+        + fmt(草稿總金額(衝突.draft ? 還原暫存(衝突.draft, 衝突.y, 衝突.m) : null))
+        + '；這台有尚未同步的改動，總計 $' + fmt(草稿總金額(標準草稿({ 主合約, items, 來源, 臨時 }, 民國年, 月)))
+        + '。請選要留哪一份（沒選之前兩邊都不會被改動）：'),
+      h('button', { className: 'btn btn-sec btn-full btn-sm', onClick: 衝突用雲端 },
+        '載入雲端版本（這台未同步的改動會消失）'),
+      h('button', { className: 'btn btn-ghost btn-full btn-sm', style: { marginTop: '8px' }, onClick: 衝突用本機 },
+        '用這台的內容覆蓋雲端')),
 
     /* 步驟一 */
     h('div', { className: 'card' },

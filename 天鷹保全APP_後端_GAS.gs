@@ -119,6 +119,8 @@ function doPost(e) {
     if (action === 'verifySession')      return verifySession(e);
     if (action === 'changePassword')     return changePassword(e);
     if (action === 'getMyNotices')       return getMyNotices(e);
+    if (action === 'getBillingDraft')    return getBillingDraft(e);
+    if (action === 'saveBillingDraft')   return saveBillingDraft(e);
     if (action === 'addPatrolNotices')   return addPatrolNoticesAction_(e);
 
     if (action === 'submitApplication')  return submitApplication(e);
@@ -2651,6 +2653,140 @@ function getMyNotices(e) {
     return jsonRes({status:'ok', rows: out});
   } catch (err) {
     return jsonRes({status:'err', code:'SERVER', msg: err.toString()});
+  }
+}
+
+// ════════════════════════════════════════════════════════════
+// 【請款資料雲端暫存】（2026-12-01，tool_billing.html 用）
+// 咖哩要求暫存跨裝置同步：每個「年月」一列（分頁「請款暫存」），內容是前端打包好的 JSON 字串，
+// 後端只存、不解讀內容（只驗是合法 JSON、不超過大小），所以前端欄位以後怎麼改都不用動這裡。
+// 衝突防護：每列有「版本」(rev)，每次成功寫入 +1；前端寫入要帶它讀到的版本，
+// 版本對不上＝這段時間另一台裝置改過 → 回 status:'conflict' 並附雲端內容，由前端讓使用者選，
+// 絕不默默用後寫的蓋掉先寫的（那正是會害人遺失資料的做法）。
+// 清除＝存空字串（版本照樣 +1），這樣其他裝置才知道「被清掉了」而不是「從沒存過」。
+// 權限：管理員；其他角色只有主控台「工具權限」面板明確勾了 id22 才行（請款金額屬財務資料）。
+// ════════════════════════════════════════════════════════════
+var BILLING_DRAFT_SHEET_ = '請款暫存';
+var BILLING_TOOL_ID_ = 22;
+var BILLING_DRAFT_MAX_CHARS_ = 40000; // 試算表單一儲存格上限 5 萬字，留餘裕
+var BILLING_DRAFT_HEADERS_ = ['年月', '內容', '版本', '更新時間', '更新者工號', '更新者姓名'];
+
+// 純函式：這個角色能不能用請款工具（perms 格式 {角色:[工具id]}，讀不到＝只有管理員）
+function billingRoleAllowed_(role, perms) {
+  if (role === 'admin') return true;
+  if (!perms || Object.prototype.toString.call(perms[role]) !== '[object Array]') return false;
+  return perms[role].indexOf(BILLING_TOOL_ID_) >= 0 || perms[role].indexOf(String(BILLING_TOOL_ID_)) >= 0;
+}
+// 純函式：年月鍵格式「民國年-月」，例 115-11（民國 100~199 年）
+function billingYmOk_(ym) {
+  return /^1\d{2}-(0[1-9]|1[0-2])$/.test(String(ym || ''));
+}
+function readToolPermsObj_() {
+  try {
+    var str = readSettingStr_(SETTING_KEY_TOOL_PERMS, '');
+    if (!str) return null;
+    var p = JSON.parse(str);
+    return (p && typeof p === 'object') ? p : null;
+  } catch (err) { return null; }
+}
+// 回傳 { user } 或 { fail: ContentService 輸出 }；INVALID＝通行證真的失效、SERVER＝暫時出錯（前端不可叫人重新登入）
+function billingAuth_(token) {
+  var u;
+  try { u = verifyTokenCore_(token); }
+  catch (err) { return { fail: jsonRes({status:'err', code:'SERVER', msg:'伺服器暫時忙碌，無法確認登入狀態，請稍後再試'}) }; }
+  if (!u) return { fail: jsonRes({status:'err', code:'INVALID', msg:'登入已失效，請重新登入'}) };
+  if (!billingRoleAllowed_(u.role, readToolPermsObj_())) {
+    return { fail: jsonRes({status:'err', code:'ROLE', msg:'權限不足：請款資料僅限管理員'}) };
+  }
+  return { user: u };
+}
+function getBillingSheet_() {
+  var ss = ss_();
+  var sh = ss.getSheetByName(BILLING_DRAFT_SHEET_);
+  if (!sh) {
+    sh = ss.insertSheet(BILLING_DRAFT_SHEET_);
+    sh.getRange(1, 1, 1, BILLING_DRAFT_HEADERS_.length).setValues([BILLING_DRAFT_HEADERS_])
+      .setFontWeight('bold').setBackground('#D4A800').setFontColor('#0A0C10');
+    sh.setFrozenRows(1);
+    sh.setColumnWidth(2, 360);
+  }
+  return sh;
+}
+// 年月鍵在 A 欄；找不到回 0。比對一律轉字串（避免試算表把「115-11」自動轉成別的型別）
+function findBillingRow_(sh, ym) {
+  var last = sh.getLastRow();
+  if (last < 2) return 0;
+  var keys = sh.getRange(2, 1, last - 1, 1).getValues();
+  for (var i = 0; i < keys.length; i++) {
+    if (String(keys[i][0]).trim() === ym) return i + 2;
+  }
+  return 0;
+}
+function billingTimeStr_(v) {
+  return (v instanceof Date) ? Utilities.formatDate(v, 'Asia/Taipei', 'yyyy/MM/dd HH:mm:ss') : String(v || '');
+}
+function billingRowInfo_(sh, row) {
+  var v = sh.getRange(row, 2, 1, 5).getValues()[0]; // B內容 C版本 D更新時間 E工號 F姓名
+  return { draft: String(v[0] == null ? '' : v[0]), rev: Number(v[1]) || 0, updatedAt: billingTimeStr_(v[2]), updatedBy: String(v[4] || '') };
+}
+
+/** 【action: getBillingDraft】收：data={ token, ym }。回：{ found, draft, rev, updatedAt, updatedBy } */
+function getBillingDraft(e) {
+  try {
+    var d = JSON.parse((e.parameter && e.parameter.data) || '{}');
+    var a = billingAuth_(d.token);
+    if (a.fail) return a.fail;
+    var ym = String(d.ym || '');
+    if (!billingYmOk_(ym)) return jsonRes({status:'err', code:'BAD', msg:'年月格式錯誤'});
+    var sh = getBillingSheet_();
+    var row = findBillingRow_(sh, ym);
+    if (!row) return jsonRes({status:'ok', found:false, draft:'', rev:0});
+    var info = billingRowInfo_(sh, row);
+    return jsonRes({status:'ok', found:true, draft:info.draft, rev:info.rev, updatedAt:info.updatedAt, updatedBy:info.updatedBy});
+  } catch (err) {
+    return jsonRes({status:'err', code:'SERVER', msg:'讀取失敗：' + err.toString()});
+  }
+}
+
+/** 【action: saveBillingDraft】收：data={ token, ym, draft(字串，空字串＝清除), baseRev }
+ *  版本對得上才寫；對不上回 status:'conflict'（附雲端目前內容）。 */
+function saveBillingDraft(e) {
+  try {
+    var d = JSON.parse((e.parameter && e.parameter.data) || '{}');
+    var a = billingAuth_(d.token);
+    if (a.fail) return a.fail;
+    var ym = String(d.ym || '');
+    if (!billingYmOk_(ym)) return jsonRes({status:'err', code:'BAD', msg:'年月格式錯誤'});
+    if (typeof d.draft !== 'string') return jsonRes({status:'err', code:'BAD', msg:'缺少暫存內容'});
+    var draft = d.draft;
+    if (draft !== '') {
+      if (draft.length > BILLING_DRAFT_MAX_CHARS_) return jsonRes({status:'err', code:'TOO_BIG', msg:'暫存內容過大，無法同步到雲端'});
+      try { var o = JSON.parse(draft); if (!o || typeof o !== 'object') throw new Error('x'); }
+      catch (pe) { return jsonRes({status:'err', code:'BAD', msg:'暫存內容格式錯誤'}); }
+    }
+    var baseRev = Number(d.baseRev) || 0;
+
+    var lock = LockService.getScriptLock();
+    lock.waitLock(10000);
+    try {
+      var sh = getBillingSheet_();
+      var row = findBillingRow_(sh, ym);
+      var cur = row ? billingRowInfo_(sh, row) : { draft: '', rev: 0, updatedAt: '', updatedBy: '' };
+      if (cur.rev !== baseRev) {
+        return jsonRes({status:'conflict', draft:cur.draft, rev:cur.rev, updatedAt:cur.updatedAt, updatedBy:cur.updatedBy});
+      }
+      var nowStr = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy/MM/dd HH:mm:ss');
+      var newRev = cur.rev + 1;
+      var r = row || (sh.getLastRow() + 1);
+      sh.getRange(r, 1, 1, 2).setNumberFormat('@'); // 年月與內容一律當純文字，避免被自動轉型
+      sh.getRange(r, 1, 1, 6).setValues([[ym, draft, newRev, nowStr, String(a.user.empId), String(a.user.name || '')]]);
+      SpreadsheetApp.flush();
+      return jsonRes({status:'ok', rev:newRev, updatedAt:nowStr});
+    } finally {
+      lock.releaseLock();
+    }
+  } catch (err) {
+    return jsonRes({status:'err', code:'SERVER', msg:'儲存失敗：' + err.toString()});
   }
 }
 
