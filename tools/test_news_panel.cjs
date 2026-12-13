@@ -78,6 +78,30 @@ const DIR = [{ id: 21, title: '舊宣導', content: 'c', author: 'x', date: '202
     t('19 亂給 open 不亂跳（停在首頁）', (await pg5.locator('.ty-notice-panel').count()) === 0 && pg5.url().includes('index.html'));
     await pg5.close();
   }
+  // ── 前景推播提示條 ──
+  {
+    const pg = await fresh('');
+    await pg.waitForSelector('.bottom-nav', { timeout: 15000 });
+    const fire = (title, link) => pg.evaluate(([ti, l]) => window.dispatchEvent(new CustomEvent('ty-push', { detail: { notification: { title: ti, body: '內容文字' }, fcmOptions: { link: l } } })), [title, link]);
+    await sleep(1500);
+    await fire('📢 新公告：測試', 'https://x.test/?open=news');
+    t('20 前景收到推播→頂端跳提示條', await until(async () => (await pg.locator('.ty-push-toast').count()) === 1));
+    t('21 提示條有標題與內容', (await pg.locator('.ty-push-toast').innerText()).includes('新公告') && (await pg.locator('.ty-push-toast').innerText()).includes('內容文字'));
+    await pg.locator('.ty-push-toast').click();
+    t('22 點提示條→條消失並開📢清單', await until(async () => (await pg.locator('.ty-push-toast').count()) === 0 && (await pg.locator('.ty-notice-panel').count()) === 1));
+    await pg.reload(); await pg.waitForSelector('.bottom-nav', { timeout: 15000 }); await sleep(1500);
+    await fire('標題', 'https://x.test/');
+    await until(async () => (await pg.locator('.ty-push-toast').count()) === 1);
+    await pg.locator('.ty-push-toast button').click();
+    t('23 ✕ 關閉提示條且不開畫面', (await pg.locator('.ty-push-toast').count()) === 0 && (await pg.locator('.ty-notice-panel').count()) === 0);
+    await fire('自動消失', 'https://x.test/?open=evil');
+    await until(async () => (await pg.locator('.ty-push-toast').count()) === 1);
+    await pg.evaluate(() => window.dispatchEvent(new CustomEvent('ty-push', { detail: {} })));
+    await sleep(300);
+    t('25 空 payload 不蓋掉現有提示條', (await pg.locator('.ty-push-toast').innerText()).includes('自動消失'));
+    t('26 8 秒後自動消失', await until(async () => (await pg.locator('.ty-push-toast').count()) === 0, 11000));
+    await pg.close();
+  }
   await b.close(); srv.kill();
   console.log(pass + '/' + (pass + fail)); process.exit(fail ? 1 : 0);
 })();

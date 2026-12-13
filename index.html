@@ -141,7 +141,7 @@ const REPORT_GAS_URL      = 'https://script.google.com/macros/s/AKfycbwHXlwTMmJy
 // 任何工具（index.html或任一tool_*.html）的前端有改動 → 整數+1；
 // 任何工具的後端（內嵌GAS_CODE或獨立.gs檔）有改動 → 小數+1。
 // 純視覺標示，方便比對現場看到的是不是最新版本，改完任何工具記得同步更新這裡。
-const APP_VERSION = '97.57';
+const APP_VERSION = '98.57';
 
 /* ── 每人每月請假天數上限（2026-10-02 新增）──
    全部假別合計；待審核＋已核准都算、已拒絕不算；同一天重複申請只算一次。
@@ -3256,13 +3256,32 @@ function App() {
     /* ── 手機推播（2026-12-13）：🔔面板最上面的「開啟手機通知」區塊 ── */
     const [pushSt, setPushSt] = useState('off');
     const [pushBusy, setPushBusy] = useState(false);
+    const [pushToast, setPushToast] = useState(null);
+    const openByKeyRef = useRef(null);
+    useEffect(() => {
+        if (!pushToast) return;
+        const tm = setTimeout(() => setPushToast(null), 8000);
+        return () => clearTimeout(tm);
+    }, [pushToast]);
     useEffect(() => {
         if (!currentUser || !window.tyPush) return;
         window.tyPush.init({ gasUrl: ACCOUNT_GAS_URL, getToken: getAuthToken, empId: currentUser.empId });
         setPushSt(window.tyPush.state());
         window.tyPush.refresh().then(() => setPushSt(window.tyPush.state()));
         /* APP 開著時收到推播：不跳系統通知，直接刷新🔔站內通知（紅點會亮） */
-        const onPush = () => { loadNotices(); };
+        const onPush = (ev) => {
+            loadNotices();
+            /* 2026-12-13：前景收到推播時，畫面頂端跳一條提示條（點了開對應畫面，約 8 秒自動消失） */
+            try {
+                const d = (ev && ev.detail) || {};
+                const n = d.notification || {};
+                const link = (d.fcmOptions && d.fcmOptions.link) || (d.data && d.data.link) || '';
+                let open = '';
+                try { open = String(new URL(link, location.href).searchParams.get('open') || '').replace(/[^A-Za-z]/g, '').slice(0, 30); } catch (e) { }
+                if (!n.title && !n.body) return;
+                setPushToast({ title: String(n.title || '').slice(0, 60), body: String(n.body || '').slice(0, 120), open: open, at: Date.now() });
+            } catch (e) { }
+        };
         window.addEventListener('ty-push', onPush);
         return () => window.removeEventListener('ty-push', onPush);
     }, [currentUser === null || currentUser === void 0 ? void 0 : currentUser.empId]);
@@ -4033,6 +4052,12 @@ function App() {
     };
     /* 2026-12-13：手機推播點了直接開對應畫面。推播連結帶 ?open=類型（班表／請假／事故／巡檢…通知類型，另有 news＝公告與宣導、post＝明日哨點），
        登入後的主畫面出現時處理一次，處理完把網址上的 open 拿掉（重新整理不會再觸發）。沒有該工具權限就停在首頁，不亂跳。 */
+    const openByKey = (key) => {
+        if (key === 'news') openNews();
+        else if (key === 'post') { setPostView('tomorrow'); setActiveToolId('post'); }
+        else if (NOTICE_LINKS[key]) openNotice({ type: key });
+    };
+    openByKeyRef.current = openByKey;
     const pendingOpenRef = useRef((() => { try { return new URLSearchParams(location.search).get('open'); } catch (e) { return null; } })());
     useEffect(() => {
         const key = pendingOpenRef.current;
@@ -4042,11 +4067,7 @@ function App() {
             const u = new URL(location.href); u.searchParams.delete('open');
             history.replaceState(history.state, '', u.pathname + (u.search || '') + u.hash);
         } catch (e) { }
-        setTimeout(() => {
-            if (key === 'news') openNews();
-            else if (key === 'post') { setPostView('tomorrow'); setActiveToolId('post'); }
-            else if (NOTICE_LINKS[key]) openNotice({ type: key });
-        }, 500);
+        setTimeout(() => openByKey(key), 500);
     }, [page, currentUser === null || currentUser === void 0 ? void 0 : currentUser.empId]);
     const CAN_MANAGE_ROLES = ['leader', 'vicecaptain', 'captain', 'executive', 'admin'];
     // Image upload helper for bulletin board
@@ -5408,6 +5429,11 @@ function App() {
                             style: { flex: 1, background: 'rgba(255,255,255,.05)', border: '1px solid rgba(255,255,255,.12)',
                                 borderRadius: 8, padding: 11, fontSize: 13, fontWeight: 700, color: 'var(--muted)',
                                 cursor: 'pointer', fontFamily: "'Microsoft JhengHei',sans-serif" } }, '取消'))))),
+        pushToast && (React.createElement("div", { role: "alert", "aria-live": "polite", className: "ty-push-toast", onClick: () => { const k = pushToast.open; setPushToast(null); if (k && openByKeyRef.current) openByKeyRef.current(k); },
+            style: { position: 'fixed', left: 12, right: 12, top: 'calc(10px + env(safe-area-inset-top))', zIndex: 99990, maxWidth: 420, margin: '0 auto', boxSizing: 'border-box', padding: '12px 40px 12px 14px', borderRadius: 14, cursor: 'pointer', background: 'rgba(20,22,30,.96)', border: '1px solid #D4A800', boxShadow: '0 6px 24px rgba(0,0,0,.5)', color: '#F5F5F5', fontFamily: "'Microsoft JhengHei','Noto Sans TC',sans-serif", animation: 'tyDrop .22s ease-out both' } },
+            React.createElement("div", { style: { fontSize: 15, fontWeight: 700, color: '#FFD700', marginBottom: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, "🔔 " + pushToast.title),
+            React.createElement("div", { style: { fontSize: 14, lineHeight: 1.4, color: '#F0EDE6', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' } }, pushToast.body),
+            React.createElement("button", { "aria-label": "關閉提示", onClick: e => { e.stopPropagation(); setPushToast(null); }, style: { position: 'absolute', top: 4, right: 4, width: 40, height: 40, background: 'none', border: 'none', color: '#F0EDE6', fontSize: 18, cursor: 'pointer' } }, "✕"))),
         showPushAsk && (React.createElement("div", { onClick: pushAskLater, style: { position: 'fixed', inset: 0, zIndex: 330, background: 'rgba(0,0,0,.65)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, boxSizing: 'border-box', fontFamily: "'Microsoft JhengHei',sans-serif" } },
             React.createElement("div", { role: "dialog", "aria-label": "開啟手機通知", onClick: e => e.stopPropagation(), style: { width: '100%', maxWidth: 360, background: 'rgba(17,19,26,.98)', border: '1px solid rgba(212,168,0,.35)', borderRadius: 16, padding: 20, boxShadow: '0 16px 40px rgba(0,0,0,.6)' } },
                 React.createElement("div", { style: { fontSize: 38, textAlign: 'center', marginBottom: 6 } }, "🔔"),
