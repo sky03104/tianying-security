@@ -298,6 +298,38 @@ function getApiKeys_() {
   return keys;
 }
 
+// ── 額度用完記憶（2026-12-13 效能健檢 P10）────────────
+// 每個模型×金鑰的免費額度分開算；主力模型每天只有 20 次，用完後原本每張照片
+// 都要先打一次、被 429 拒絕才換下一個。改成記在 CacheService：
+//  - 每日額度（錯誤內容提到 PerDay）→ 記到 Google 重置時間（太平洋時間午夜，上限 6 小時）
+//  - 其他 429（每分鐘限制等）→ 只記 60 秒
+// 金鑰用雜湊當識別（金鑰順序每次隨機打亂，不能用索引；也不把金鑰本身存進快取）。
+function quotaKey_(model, key) {
+  var h = Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, String(key))).slice(0, 12);
+  return 'pq_' + model + '_' + h;
+}
+function secsToQuotaReset_() {
+  var t = Utilities.formatDate(new Date(), 'America/Los_Angeles', 'H:m:s').split(':');
+  var left = 86400 - (Number(t[0]) * 3600 + Number(t[1]) * 60 + Number(t[2])) + 60;
+  return Math.max(60, Math.min(21600, left));
+}
+function markExhausted_(model, key, errText) {
+  try {
+    var daily = /per ?day|perday|per_day|daily/i.test(String(errText || ''));
+    CacheService.getScriptCache().put(quotaKey_(model, key), '1', daily ? secsToQuotaReset_() : 60);
+  } catch (e) {}
+}
+function loadExhausted_(models, keys) {
+  try {
+    var all = [];
+    models.forEach(function (m) { keys.forEach(function (k) { all.push(quotaKey_(m, k)); }); });
+    var got = CacheService.getScriptCache().getAll(all) || {};
+    // 全部都被標記 → 可能 Google 已提早重置，忽略標記照常全部試一輪
+    if (Object.keys(got).length >= all.length) return {};
+    return got;
+  } catch (e) { return {}; }
+}
+
 // ── 狀態頁（直接點開網址時顯示，並自我檢查金鑰）──
 function doGet() {
   var keys = getApiKeys_();
@@ -404,9 +436,13 @@ function doPost(e) {
       MODELS.push('gemini-flash-lite-latest'); // 安全網：額度較高的版本
       var lastError = '';
       var deadKeys = {}; // 金鑰無效/沒權限 → 之後的模型也不用再試這把
+      // 2026-12-13 效能：記住「哪個模型×金鑰今天額度已用完」，下一張照片直接跳過，
+      // 不用每張都先撞一次 429 才換（每次省約 0.5～1 秒）。全部都被標記時忽略標記照常試。
+      var exhausted = loadExhausted_(MODELS, apiKeys);
       for (var mi = 0; mi < MODELS.length; mi++) {
         for (var ki = 0; ki < apiKeys.length; ki++) {
           if (deadKeys[ki]) continue;
+          if (exhausted[quotaKey_(MODELS[mi], apiKeys[ki])]) continue;
           var url = 'https://generativelanguage.googleapis.com/v1beta/models/' + MODELS[mi] + ':generateContent?key=' + apiKeys[ki];
           var res = UrlFetchApp.fetch(url, options); // key 放 URL 參數：解決 AQ 金鑰 OAuth 報錯（已驗證版本作法）
           var result = JSON.parse(res.getContentText());
@@ -415,8 +451,13 @@ function doPost(e) {
             var msg = String(result.error.message || '');
             var code = result.error.code || res.getResponseCode();
             lastError = 'API 報錯(' + MODELS[mi] + '/金鑰' + (ki + 1) + '): ' + msg;
-            // 額度爆掉(429)/伺服器忙(500,503) → 換下一把金鑰或下一個模型
-            if (code === 429 || code === 500 || code === 503 || /quota|exhausted|overloaded/i.test(msg)) continue;
+            // 額度爆掉(429) → 記下來（每日額度記到太平洋時間午夜重置，每分鐘限制只記 60 秒）
+            if (code === 429 || /quota|exhausted/i.test(msg)) {
+              markExhausted_(MODELS[mi], apiKeys[ki], JSON.stringify(result.error));
+              continue;
+            }
+            // 伺服器忙(500,503) → 暫時性問題，不記，換下一把金鑰或下一個模型
+            if (code === 500 || code === 503 || /overloaded/i.test(msg)) continue;
             // 金鑰本身壞掉（無效/沒權限）→ 這把作廢，換下一把；不是最後一把就繼續
             if (code === 400 && /api key/i.test(msg) || code === 403) { deadKeys[ki] = true; continue; }
             // 模型被下架/找不到（Google 常包成 HTTP 200 + 文字訊息，沒有標準錯誤碼）

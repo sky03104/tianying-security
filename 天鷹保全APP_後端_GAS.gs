@@ -874,7 +874,8 @@ function verifyTokenCore_(token) {
 
   // 帳號本身還要是存在且啟用中的（停用後舊通行證要立刻失效）
   // 讀表出錯會直接丟例外（不是回 null），由呼叫端決定怎麼處理
-  var rec = findUserRecord_(empId);
+  // 2026-12-13 效能：查帳號結果快取 60 秒（authUserCached_），省掉每個請求整張讀帳號表
+  var rec = authUserCached_(empId);
   if (!rec) return null;
   if (rec.status === 'inactive') return null;
 
@@ -886,6 +887,50 @@ function verifyTokenCore_(token) {
     status: rec.status,
     shift:  rec.shift
   };
+}
+
+/**
+ * 登入驗證用的帳號快取（2026-12-13 效能健檢 P9）
+ * 每個需要登入的請求原本都要整張讀一次「帳號管理」；改成結果快取 60 秒。
+ * ⚠️ 安全取捨：
+ *  - 快取內「不放密碼」，只放驗證要用的 name/role/dept/status/shift；
+ *    login／changePassword 仍直接讀表（findUserRecord_），不走快取。
+ *  - 透過 App 改帳號（新增／修改／停用／刪除／改密碼／初始化班別）都會呼叫
+ *    bumpAuthCache_() 換一代，舊快取立刻作廢。
+ *  - 「直接在試算表手動改」App 不知道，最多 60 秒後才生效（快取自然過期）。
+ *  - 查無此人不快取（剛新增的人馬上就能用）。
+ */
+var AUTH_CACHE_TTL_ = 60;
+function authCacheGen_() {
+  var c = CacheService.getScriptCache();
+  var g = c.get('tyauth_gen');
+  if (!g) {
+    // 代號被清掉（過期／被擠掉）時換新的一代，確保不會讀到舊代的快取
+    g = newAuthGen_();
+    c.put('tyauth_gen', g, 21600);
+  }
+  return g;
+}
+// 代號＝時間＋隨機碼：同一毫秒連續改兩次帳號也一定換到不同代
+function newAuthGen_() {
+  return new Date().getTime().toString(36) + Math.floor(Math.random() * 1e9).toString(36);
+}
+function bumpAuthCache_() {
+  try { CacheService.getScriptCache().put('tyauth_gen', newAuthGen_(), 21600); } catch (e) {}
+}
+function authUserCached_(empId) {
+  var cache = null, key = null;
+  try {
+    cache = CacheService.getScriptCache();
+    key = 'tyauth_' + authCacheGen_() + '_' + String(empId).trim();
+    var hit = cache.get(key);
+    if (hit) return JSON.parse(hit);
+  } catch (e) { cache = null; }   // 快取壞掉就直接讀表，不影響登入
+  var rec = findUserRecord_(empId);   // 讀表出錯照樣丟例外給呼叫端
+  if (!rec) return null;
+  var slim = { empId: rec.empId, name: rec.name, role: rec.role, dept: rec.dept, status: rec.status, shift: rec.shift };
+  if (cache) { try { cache.put(key, JSON.stringify(slim), AUTH_CACHE_TTL_); } catch (e) {} }
+  return slim;
 }
 
 /**
@@ -1005,6 +1050,7 @@ function changePassword(e) {
     try {
       var sh = getUserDbSheet_();
       sh.getRange(rec.row, 3).setValue(newPw);
+      bumpAuthCache_();
       sh.getRange(rec.row, 7).setValue(
         Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy/M/d HH:mm:ss')
       );
@@ -1026,6 +1072,7 @@ function changePassword(e) {
 }
 
 function upsertUserToUserDB_(empId, name, pw, role, dept, status) {
+  bumpAuthCache_();   // 帳號資料變動 → 登入快取作廢
   var sh = getUserDbSheet_();
   var data = sh.getDataRange().getValues();
   var now = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy/M/d HH:mm:ss');
@@ -1057,6 +1104,7 @@ function addUser(e) {
     }
     var now = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy/M/d HH:mm:ss');
     sh.appendRow(["'" + d.empId, d.name, d.pw || '123', d.role || 'fulltime', d.dept || '', 'active', now]);
+    bumpAuthCache_();
     return jsonRes({status:'ok'});
   } catch(err) {
     return jsonRes({status:'err', msg:err.toString()});
@@ -1085,6 +1133,7 @@ function updateUser(e) {
           var sv = (d.shift === '早班') ? '早班' : '晚班';
           sh.getRange(r + 1, shiftIdx + 1).setValue(sv);
         }
+        bumpAuthCache_();   // 角色／停用／班別變動要立刻生效
         return jsonRes({status:'ok'});
       }
     }
@@ -1104,6 +1153,7 @@ function deleteUser(e) {
     for (var r = 1; r < data.length; r++) {
       if (String(data[r][0]) === String(d.empId)) {
         sh.deleteRow(r + 1);
+        bumpAuthCache_();
         return jsonRes({status:'ok'});
       }
     }
@@ -3266,10 +3316,18 @@ function getSettingsSheet_() {
   return sh;
 }
 
+// 2026-12-13 效能：「系統設定」同一次執行只讀一次（getSettings 一次要讀 6 個鍵，
+// 原本每個鍵都整張重讀）。只存在這一次執行的記憶體，下一個請求一定重新讀，
+// 不會讀到舊設定；writeSetting_ 寫入時清掉，同一次執行內寫完再讀也是新的。
+var SETTINGS_ROWS_MEMO_ = null;
+function settingsRows_() {
+  if (!SETTINGS_ROWS_MEMO_) SETTINGS_ROWS_MEMO_ = getSettingsSheet_().getDataRange().getValues();
+  return SETTINGS_ROWS_MEMO_;
+}
+
 // 讀取一個設定值（找不到回預設）
 function readSetting_(key, def) {
-  var sh = getSettingsSheet_();
-  var data = sh.getDataRange().getValues();
+  var data = settingsRows_();
   for (var r = 1; r < data.length; r++) {
     if (String(data[r][0]).trim() === key) {
       var v = parseInt(data[r][1], 10);
@@ -3281,8 +3339,7 @@ function readSetting_(key, def) {
 
 // 讀取一個設定值（字串版，找不到回 def）
 function readSettingStr_(key, def) {
-  var sh = getSettingsSheet_();
-  var data = sh.getDataRange().getValues();
+  var data = settingsRows_();
   for (var r = 1; r < data.length; r++) {
     if (String(data[r][0]).trim() === key) {
       var v = String(data[r][1] || '').trim();
@@ -3294,6 +3351,7 @@ function readSettingStr_(key, def) {
 
 // 寫入一個設定值（沒有就新增）
 function writeSetting_(key, val) {
+  SETTINGS_ROWS_MEMO_ = null;   // 寫入後同一次執行再讀要拿到新值
   var sh = getSettingsSheet_();
   var data = sh.getDataRange().getValues();
   for (var r = 1; r < data.length; r++) {
@@ -3434,6 +3492,7 @@ function 初始化早晚班分軌() {
       }
     }
     userRange.setValues(userVals);
+    bumpAuthCache_();
     log.push('帳號管理：班別欄就緒，補上 ' + userFilled + ' 筆預設晚班');
   } else {
     log.push('帳號管理：無資料列');
