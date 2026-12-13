@@ -35,6 +35,12 @@ body{background:var(--bg);color:var(--text);font-family:'Noto Sans TC',sans-seri
 /* PANELS */
 .panel{display:none;padding:11px 13px;}
 .panel.active{display:block;}
+/* 2026-12-13 分頁換頁方向動畫：往右邊的分頁切→內容從右滑入，往左邊→從左滑入（跟主控台分頁一致） */
+@keyframes tabInR{from{opacity:.35;transform:translateX(24px)}to{opacity:1;transform:none}}
+@keyframes tabInL{from{opacity:.35;transform:translateX(-24px)}to{opacity:1;transform:none}}
+.panel.from-right{animation:tabInR .22s ease-out}
+.panel.from-left{animation:tabInL .22s ease-out}
+@media (prefers-reduced-motion:reduce){.panel.from-right,.panel.from-left{animation:none}}
 /* FORM */
 .form-row{margin-bottom:11px;}
 .lbl{font-size:12px;font-weight:700;color:var(--gold);text-transform:uppercase;letter-spacing:.07em;margin-bottom:6px;display:flex;align-items:center;gap:5px;}
@@ -1953,6 +1959,7 @@ function updateSyncBadge(){
 
 // TABS
 function switchTab(t){
+  var _prevEl=document.querySelector('.tabs .tab.active');var prevTab=_prevEl?_prevEl.id.replace('tab-',''):'';
   document.querySelectorAll('.panel').forEach(function(p){p.classList.remove('active');});
   document.querySelectorAll('[id^="tab-"],[id^="nav-"]').forEach(function(b){b.classList.remove('active');});
   document.getElementById('panel-'+t).classList.add('active');
@@ -1961,7 +1968,75 @@ function switchTab(t){
   if(t==='db'){renderDBShops();renderDBPersons();renderDBInspectors();if(gasUrl&&syncStatus!=='loading')syncDBFromGAS();}
   if(t==='today'&&gasUrl&&todayRecords.length===0){loadTodayRecords();}
   if(t==='preview'){refreshPreview(true);}
+  tabSlide(prevTab,t);
 }
+// 目前看得到的分頁（依畫面順序；「資料庫」等被隱藏的不算）
+function tabOrder(){
+  return Array.prototype.filter.call(document.querySelectorAll('.tabs .tab'),function(el){return el.offsetParent!==null;})
+    .map(function(el){return el.id.replace('tab-','');});
+}
+// 換頁動畫：滑入期間暫時把橫向溢出藏起來，免得 translateX 讓頁面閃出橫向捲動
+function tabSlide(from,to){
+  if(!from||from===to)return;
+  var o=tabOrder(),a=o.indexOf(from),b=o.indexOf(to);
+  if(a<0||b<0)return;
+  var p=document.getElementById('panel-'+to);if(!p)return;
+  p.classList.remove('from-left','from-right');void p.offsetWidth;
+  p.classList.add(b>a?'from-right':'from-left');
+  var de=document.documentElement;de.style.overflowX='hidden';
+  setTimeout(function(){p.classList.remove('from-left','from-right');de.style.overflowX='';},260);
+}
+
+/* ══════ 左右滑動切換分頁（2026-12-13，咖哩要求）══════
+   在「登錄」左滑＝切到「今日」，在「今日」右滑＝切回「登錄」（依目前看得到的分頁順序，到頭就不動）。
+   為了不跟別的手勢搶，這些情況一律不處理：
+   ・手指一開始按在輸入框／下拉選單／可編輯區、下拉建議清單(.dd)、會橫向捲動的區塊、長按連加的 +／- 按鈕（data-noswipe 也可手動排除）
+   ・有彈窗(.moverlay.open)或施工單查詢抽屜開著
+   ・從螢幕最左邊 24px 起滑（那是系統／主控台的「返回」手勢）
+   ・不在分頁內容區起滑（頂部分頁列、底部導覽列不算）
+   ・多指、太短(<60px)、太斜(垂直位移 > 水平位移×0.6)、太慢(>700ms)
+   ⚠️「預覽」分頁的內容是 Google 試算表的跨網域 iframe，手指在它裡面的觸控傳不出來，所以那一塊滑不了（用分頁列切換）。 */
+(function(){
+  var MIN_DX=60,MAX_SLOPE=0.6,MAX_MS=700,EDGE=24,s=null;
+  function blocked(el){
+    for(var n=el;n&&n!==document.body&&n!==document.documentElement;n=n.parentElement){
+      var tag=n.tagName;
+      if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||n.isContentEditable)return true;
+      if(n.hasAttribute&&(n.hasAttribute('data-noswipe')||n.hasAttribute('ontouchstart')))return true;
+      if(n.classList&&n.classList.contains('dd'))return true;
+      var cs=window.getComputedStyle(n);
+      if((cs.overflowX==='auto'||cs.overflowX==='scroll')&&n.scrollWidth>n.clientWidth+2)return true;
+    }
+    return false;
+  }
+  function overlayOpen(){
+    if(document.querySelector('.moverlay.open'))return true;
+    var ov=document.getElementById('conOverlay');
+    return !!(ov&&window.getComputedStyle(ov).display!=='none');
+  }
+  document.addEventListener('touchstart',function(e){
+    s=null;
+    if(e.touches.length!==1||overlayOpen())return;
+    var t=e.touches[0];
+    if(t.clientX<EDGE)return;
+    var tgt=e.target;
+    if(!tgt||!tgt.closest||!tgt.closest('.panel.active'))return;
+    if(blocked(tgt))return;
+    s={x:t.clientX,y:t.clientY,t:Date.now()};
+  },{passive:true});
+  document.addEventListener('touchcancel',function(){s=null;},{passive:true});
+  document.addEventListener('touchend',function(e){
+    if(!s)return;
+    var st=s;s=null;
+    var t=e.changedTouches[0],dx=t.clientX-st.x,dy=t.clientY-st.y;
+    if(Math.abs(dx)<MIN_DX||Math.abs(dy)>Math.abs(dx)*MAX_SLOPE||Date.now()-st.t>MAX_MS)return;
+    var o=tabOrder(),cur=(document.querySelector('.tabs .tab.active')||{id:''}).id.replace('tab-',''),i=o.indexOf(cur);
+    if(i<0)return;
+    var next=dx<0?i+1:i-1;               // 左滑→下一個分頁，右滑→上一個分頁
+    if(next<0||next>=o.length)return;
+    switchTab(o[next]);
+  },{passive:true});
+})();
 function closeMo(id){document.getElementById(id).classList.remove('open');}
 function setTedIns(el){document.getElementById('tedIns').value=el.getAttribute('data-n');}
 function showToast(msg,type){
