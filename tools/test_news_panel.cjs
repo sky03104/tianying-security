@@ -56,6 +56,28 @@ const DIR = [{ id: 21, title: '舊宣導', content: 'c', author: 'x', date: '202
   t('11 手機寬度不橫向溢出', await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
   t('12 無頁面錯誤', errs.length === 0);
   if (errs.length) console.log(errs);
+  // ── 推播深層連結 ?open= ──
+  const fresh = async (q) => { const pg = await ctx.newPage(); pg.__errs = []; pg.on('pageerror', e => pg.__errs.push(e.message)); await pg.goto(BASE + 'index.html' + q); return pg; };
+  {
+    const pg = await fresh('?open=news');
+    t('13 ?open=news → 自動打開 📢 清單', await until(async () => (await pg.locator('.ty-notice-panel').count()) === 1, 9000));
+    t('14 網址上的 open 被拿掉', await pg.evaluate(() => !location.search.includes('open=')));
+    await pg.close();
+    const pg2 = await fresh('?open=patrol');
+    t('15 ?open=patrol → 開數據巡檢', await until(async () => pg2.url().includes('tool_patrol.html'), 9000));
+    await pg2.close();
+    const pg3 = await fresh('?open=visitorOverdue');
+    t('16 ?open=visitorOverdue → 開洽公證管理', await until(async () => pg3.url().includes('tool_visitor.html'), 9000));
+    await pg3.close();
+    const pg4 = await fresh('?open=post');
+    t('17 ?open=post → 開明日哨表 iframe', await until(async () => (await pg4.locator('iframe[title*="哨表"]').count()) === 1, 9000));
+    t('18 明日哨表帶 view=tomorrow', (await pg4.locator('iframe[title*="哨表"]').getAttribute('src')).includes('view=tomorrow'));
+    await pg4.close();
+    const pg5 = await fresh('?open=evil');
+    await sleep(1500);
+    t('19 亂給 open 不亂跳（停在首頁）', (await pg5.locator('.ty-notice-panel').count()) === 0 && pg5.url().includes('index.html'));
+    await pg5.close();
+  }
   await b.close(); srv.kill();
   console.log(pass + '/' + (pass + fail)); process.exit(fail ? 1 : 0);
 })();
