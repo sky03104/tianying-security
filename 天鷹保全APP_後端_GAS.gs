@@ -1319,7 +1319,7 @@ function pushNewAnnouncements_(list, oldIds, titlePrefix) {
   var fresh = list.filter(function (a) { return a.id != null && a.id !== '' && !oldIds[String(a.id)]; }).slice(0, 3);
   var rows = fresh.map(function (a) {
     var txt = String(a.content || '').replace(/\s+/g, ' ').trim();
-    return { empId: 'ALL', title: (titlePrefix || '📢 新公告：') + String(a.title || '').slice(0, 40),
+    return { empId: 'ALL', open: 'news', title: (titlePrefix || '📢 新公告：') + String(a.title || '').slice(0, 40),
       body: (txt.length > 80 ? txt.slice(0, 80) + '…' : txt) || '請打開 APP 查看' };
   });
   if (rows.length) pushNoticeRows_(rows);
@@ -2999,7 +2999,7 @@ function pushSend_(conf, msgs) {
         notification: { title: m.title, body: m.body },
         webpush: { headers: { Urgency: 'high', TTL: '86400' },
           notification: { icon: PUSH_ICON_URL_, badge: PUSH_ICON_URL_ },
-          fcm_options: { link: PUSH_APP_URL_ } }
+          fcm_options: { link: PUSH_APP_URL_ + (m.open ? '?open=' + encodeURIComponent(m.open) : '') } }
       } }) };
   };
   for (var i = 0; i < msgs.length; i += PUSH_BATCH_) {
@@ -3065,7 +3065,8 @@ function pushNoticeRows_(rows) {
       var body = String(r.body || '').slice(0, PUSH_BODY_MAX_);
       var to = String(r.empId || '');
       var targets = (to === 'ALL') ? devs : (byEmp[to] || []);
-      targets.forEach(function (dv) { msgs.push({ empId: (to === 'ALL' ? 'ALL' : dv.empId), token: dv.token, title: title, body: body }); });
+      var openKey = String(r.open || r.type || '').replace(/[^A-Za-z]/g, '').slice(0, 30);   // 點通知要開哪一頁：預設用通知類型
+      targets.forEach(function (dv) { msgs.push({ empId: (to === 'ALL' ? 'ALL' : dv.empId), token: dv.token, title: title, body: body, open: openKey }); });
     });
     var r2 = pushSend_(conf, msgs);
     result.delivered = r2.delivered;
@@ -4769,7 +4770,7 @@ function pushMyTomorrowPostScheduled_() {
     for (var empId in parsed.hit) {
       var h = parsed.hit[empId];
       if (!h.posts || !h.posts.length) continue;
-      rows.push({ empId: String(empId), title: '📍 明日哨點 ' + (parsed.dateInfo.label || ''),
+      rows.push({ empId: String(empId), open: 'post', title: '📍 明日哨點 ' + (parsed.dateInfo.label || ''),
         body: h.posts.map(function (p) { return p.loc + '　' + p.time; }).join('\n') });
     }
     var r = pushNoticeRows_(rows);

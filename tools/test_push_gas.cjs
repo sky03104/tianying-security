@@ -306,6 +306,17 @@ function ok(name, c) { if (c) pass++; else { fail++; console.log('FAIL', name); 
   t.ctx.checkDateMatch_ = () => ({ match: false }); t.ctx.pushMyTomorrowPostScheduled_();
   ok('明日哨點：哨表日期不是明天 → 不推', t.sentToFcm.length === 0);
 }
+// ── 點通知要開哪一頁（link ?open=） ──
+{
+  const t = build(), c = t.ctx; t.props.FCM_SERVICE_ACCOUNT = SA;
+  c.registerPush(ev({ token: 'tkA', fcmToken: TK(1) })); t.sentToFcm.length = 0;
+  c.pushNoticeRows_([{ empId: '101', type: 'patrol', title: 'a', body: 'b' }, { empId: 'ALL', open: 'news', title: 'c', body: 'd' }, { empId: '101', title: 'e', body: 'f' }, { empId: '101', type: 'x<script>', title: 'g', body: 'h' }]);
+  const links = t.sentToFcm.map(x => x.m.webpush.fcm_options.link);
+  ok('推播連結：巡檢帶 open=patrol', links[0].endsWith('index.html?open=patrol'));
+  ok('推播連結：公告帶 open=news', links[1].endsWith('index.html?open=news'));
+  ok('推播連結：沒類型 → 純首頁', links[2].endsWith('index.html'));
+  ok('推播連結：類型字元被過濾', links[3].endsWith('?open=xscript'));
+}
 // ── 路由 ──
 ok('doPost 路由有三個新 action', ['registerPush', 'unregisterPush', 'sendTestPush'].every(a => src.includes("action === '" + a + "'")));
 console.log(pass + '/' + (pass + fail));

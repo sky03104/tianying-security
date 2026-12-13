@@ -141,7 +141,7 @@ const REPORT_GAS_URL      = 'https://script.google.com/macros/s/AKfycbwHXlwTMmJy
 // 任何工具（index.html或任一tool_*.html）的前端有改動 → 整數+1；
 // 任何工具的後端（內嵌GAS_CODE或獨立.gs檔）有改動 → 小數+1。
 // 純視覺標示，方便比對現場看到的是不是最新版本，改完任何工具記得同步更新這裡。
-const APP_VERSION = '96.56';
+const APP_VERSION = '97.57';
 
 /* ── 每人每月請假天數上限（2026-10-02 新增）──
    全部假別合計；待審核＋已核准都算、已拒絕不算；同一天重複申請只算一次。
@@ -4005,7 +4005,10 @@ function App() {
         leaveResult:  { toolNum: 99, leave: true, label: '查看我的請假' },
         /* 2026-12-13：事故報告／表揚反應通知（只寄給管理員、公司主管），開主管審閱頁 */
         report:       { toolNum: 4,  url: 'tool_report.html?mode=admin', label: '查看事故報告' },
-        feedback:     { toolNum: 13, url: 'tool_feedback.html?mode=admin', label: '查看表揚／反應' }
+        feedback:     { toolNum: 13, url: 'tool_feedback.html?mode=admin', label: '查看表揚／反應' },
+        /* 2026-12-13：數據巡檢異常、洽公證逾期未還 → 開對應工具 */
+        patrol:         { toolNum: 27, url: 'tool_patrol.html', label: '前往數據巡檢' },
+        visitorOverdue: { toolNum: 26, url: 'tool_visitor.html', label: '前往洽公證管理' }
     };
     const noticeLink = (n) => {
         const L = NOTICE_LINKS[n && n.type];
@@ -4017,7 +4020,7 @@ function App() {
         if (L.myCal && currentUser && ScheduleApp.calBus) ScheduleApp.calBus.pendingName = { name: currentUser.name, at: Date.now() };
         setShowNotices(false);
         if (L.url) {
-            leaveTo(L.url + '&empId=' + encodeURIComponent((currentUser && currentUser.empId) || ''));
+            leaveTo(L.url + (L.url.indexOf('?') >= 0 ? '&' : '?') + 'empId=' + encodeURIComponent((currentUser && currentUser.empId) || ''));
             return;
         }
         if (L.leave) {
@@ -4028,6 +4031,23 @@ function App() {
         }
         setActiveToolId(L.toolId);
     };
+    /* 2026-12-13：手機推播點了直接開對應畫面。推播連結帶 ?open=類型（班表／請假／事故／巡檢…通知類型，另有 news＝公告與宣導、post＝明日哨點），
+       登入後的主畫面出現時處理一次，處理完把網址上的 open 拿掉（重新整理不會再觸發）。沒有該工具權限就停在首頁，不亂跳。 */
+    const pendingOpenRef = useRef((() => { try { return new URLSearchParams(location.search).get('open'); } catch (e) { return null; } })());
+    useEffect(() => {
+        const key = pendingOpenRef.current;
+        if (!key || page !== 'main' || !currentUser) return;
+        pendingOpenRef.current = null;
+        try {
+            const u = new URL(location.href); u.searchParams.delete('open');
+            history.replaceState(history.state, '', u.pathname + (u.search || '') + u.hash);
+        } catch (e) { }
+        setTimeout(() => {
+            if (key === 'news') openNews();
+            else if (key === 'post') { setPostView('tomorrow'); setActiveToolId('post'); }
+            else if (NOTICE_LINKS[key]) openNotice({ type: key });
+        }, 500);
+    }, [page, currentUser === null || currentUser === void 0 ? void 0 : currentUser.empId]);
     const CAN_MANAGE_ROLES = ['leader', 'vicecaptain', 'captain', 'executive', 'admin'];
     // Image upload helper for bulletin board
     const readImgAsBase64 = (file) => new Promise((res, rej) => {
