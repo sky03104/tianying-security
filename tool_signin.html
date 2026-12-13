@@ -493,9 +493,12 @@ function showS(n){document.querySelectorAll('.screen').forEach(function(s){s.cla
    單獨開啟（LINE LIFF／直接網址，沒有主控台）完全不受影響，仍用各畫面自己的返回箭頭。 */
 var SCREEN_PARENT={1:0,2:5,3:0,4:1,5:0,6:5}; // 各子畫面的上一層（跟各畫面原本返回箭頭的去處一致）
 function curScreenId(){var a=document.querySelector('.screen.active');return a?parseInt(a.id.slice(1),10):0;}
+// 目前畫面離工具首頁幾層（s0=0、s1/s3/s5=1、s4/s2/s6=2）：沿著 SCREEN_PARENT 一路往上數，不用另外維護一張表。
+// 回報層數而不是「有沒有子畫面」：主控台的歷史紀錄每一層要對應一筆，系統返回手勢才會一次退一層
+function screenDepth(id){var d=0;while(id!==0&&d<6){id=SCREEN_PARENT[id]!=null?SCREEN_PARENT[id]:0;d++;}return d;}
 function reportNav(){
   if(window.parent===window)return;
-  try{window.parent.postMessage({type:'tianying_toolNav',depth:curScreenId()===0?0:1},'*');}catch(e){}
+  try{window.parent.postMessage({type:'tianying_toolNav',depth:screenDepth(curScreenId())},'*');}catch(e){}
 }
 function toolBack(){
   var c=curScreenId();
