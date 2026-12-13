@@ -258,6 +258,44 @@ function getApplications() {
   }
 }
 
+// ════════════════════════════════════════════════════════════
+// 【帳號管理權限】（2026-12-13 資安修補）
+// addUser／updateUser／deleteUser／reviewApplication 原本完全沒驗登入：知道 GAS 網址
+// 的人可以自己開管理員帳號、改別人角色、刪帳號，或送一張「申請當管理員」的註冊單
+// 再自己呼叫核准。改成：
+//  - 一律要登入通行證（token）
+//  - 新增／修改／刪除帳號、核准申請：限隊長、公司主管、管理員（跟前端「帳號」分頁 canEdit 同一份名單）
+//  - 拒絕申請：組長以上（跟前端「審核」分頁看得到的人一致）
+//  - 防越權：非管理員不能動比自己職級高的帳號，也不能把人設成比自己高的職級
+//  - 角色只接受下面清單裡的值，亂填的一律擋下
+// ════════════════════════════════════════════════════════════
+var ACCOUNT_RANK_ = { parttime: 1, fulltime: 1, leader: 2, vicecaptain: 3, captain: 4, executive: 5, admin: 6 };
+var ACCOUNT_EDIT_ROLES_   = ['captain', 'executive', 'admin'];
+var ACCOUNT_REVIEW_ROLES_ = ['leader', 'vicecaptain', 'captain', 'executive', 'admin'];
+function accountRank_(role) { return ACCOUNT_RANK_[String(role || '')] || 0; }
+function accountAuth_(token, allowedRoles) {
+  var u;
+  try { u = verifyTokenCore_(token); }
+  catch (err) { return { fail: jsonRes({status:'err', code:'SERVER', msg:'伺服器暫時忙碌，無法確認登入狀態，請稍後再試'}) }; }
+  if (!u) return { fail: jsonRes({status:'err', code:'INVALID', msg:'登入已失效，請重新登入後再操作'}) };
+  if (allowedRoles.indexOf(u.role) === -1) {
+    return { fail: jsonRes({status:'err', code:'ROLE', msg:'權限不足：帳號管理僅限隊長、公司主管、管理員'}) };
+  }
+  return { user: u };
+}
+// 回傳空字串＝可以；否則回傳擋下的原因
+function accountTouchError_(actor, targetRole, newRole) {
+  if (newRole !== undefined && !ACCOUNT_RANK_[String(newRole)]) return '角色不正確：' + newRole;
+  if (actor.role === 'admin') return '';
+  if (targetRole !== undefined && accountRank_(targetRole) > accountRank_(actor.role)) return '不能修改比自己職級高的帳號';
+  if (newRole !== undefined && accountRank_(newRole) > accountRank_(actor.role)) return '不能把帳號設成比自己高的職級';
+  return '';
+}
+// 從 data JSON 或表單參數取 token（兩種前端送法都收）
+function accountToken_(e, d) {
+  return String((d && d.token) || (e && e.parameter && e.parameter.token) || '');
+}
+
 function reviewApplication(e) {
   try {
     var id = String(e.parameter.id);
@@ -265,10 +303,24 @@ function reviewApplication(e) {
     if (decision !== 'approved' && decision !== 'rejected') {
       return jsonRes({status:'err', msg:'無效的審核結果'});
     }
+    // 核准會建立帳號＝帳號管理權限；拒絕只改申請單狀態＝審核分頁看得到的人都能做
+    var a = accountAuth_(accountToken_(e), decision === 'approved' ? ACCOUNT_EDIT_ROLES_ : ACCOUNT_REVIEW_ROLES_);
+    if (a.fail) return a.fail;
     var sh = getAccountSheet();
     var data = sh.getDataRange().getValues();
     for (var r = 1; r < data.length; r++) {
       if (String(data[r][0]) === id) {
+        if (decision === 'approved') {
+          // 先檢查再寫：
+          // ① 工號已經有帳號 → 不准用申請單核准（核准會把原帳號密碼換成申請人填的，
+          //    等於有人拿主管工號送申請、被誤按核准就能接管該帳號）；要處理請到「帳號」分頁
+          if (findUserRecord_(String(data[r][1]))) {
+            return jsonRes({status:'err', code:'EXISTS', msg:'此工號已經有帳號，不能用申請單核准；如需修改請到「帳號」分頁'});
+          }
+          // ② 申請的角色不能比審核者高（亂填的角色也擋）
+          var why = accountTouchError_(a.user, undefined, String(data[r][4]));
+          if (why) return jsonRes({status:'err', code:'ROLE', msg:why});
+        }
         sh.getRange(r + 1, 8).setValue(decision);
         sh.getRange(r + 1, 9).setValue(Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy/M/d HH:mm:ss'));
 
@@ -1093,7 +1145,11 @@ function upsertUserToUserDB_(empId, name, pw, role, dept, status) {
 function addUser(e) {
   try {
     var d = JSON.parse(e.parameter.data);
+    var a = accountAuth_(accountToken_(e, d), ACCOUNT_EDIT_ROLES_);
+    if (a.fail) return a.fail;
     if (!d.empId || !d.name) return jsonRes({status:'err', msg:'資料不完整'});
+    var whyAdd = accountTouchError_(a.user, undefined, d.role || 'fulltime');
+    if (whyAdd) return jsonRes({status:'err', code:'ROLE', msg:whyAdd});
 
     var sh = getUserDbSheet_();
     var data = sh.getDataRange().getValues();
@@ -1114,6 +1170,8 @@ function addUser(e) {
 function updateUser(e) {
   try {
     var d = JSON.parse(e.parameter.data);
+    var a = accountAuth_(accountToken_(e, d), ACCOUNT_EDIT_ROLES_);
+    if (a.fail) return a.fail;
     if (!d.empId) return jsonRes({status:'err', msg:'缺少工號'});
 
     var sh = getUserDbSheet_();
@@ -1122,6 +1180,12 @@ function updateUser(e) {
     var now = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy/M/d HH:mm:ss');
     for (var r = 1; r < data.length; r++) {
       if (String(data[r][0]) === String(d.empId)) {
+        // 先驗完再寫（避免改到一半才被擋）
+        var whyUpd = accountTouchError_(a.user, String(data[r][3]), d.role);
+        if (whyUpd) return jsonRes({status:'err', code:'ROLE', msg:whyUpd});
+        if (d.status !== undefined && d.status !== 'active' && d.status !== 'inactive') {
+          return jsonRes({status:'err', msg:'狀態不正確：' + d.status});
+        }
         if (d.name  !== undefined) sh.getRange(r + 1, 2).setValue(d.name);
         if (d.pw    !== undefined) sh.getRange(r + 1, 3).setValue(d.pw);
         if (d.role  !== undefined) sh.getRange(r + 1, 4).setValue(d.role);
@@ -1146,12 +1210,16 @@ function updateUser(e) {
 function deleteUser(e) {
   try {
     var d = JSON.parse(e.parameter.data);
+    var a = accountAuth_(accountToken_(e, d), ACCOUNT_EDIT_ROLES_);
+    if (a.fail) return a.fail;
     if (!d.empId) return jsonRes({status:'err', msg:'缺少工號'});
 
     var sh = getUserDbSheet_();
     var data = sh.getDataRange().getValues();
     for (var r = 1; r < data.length; r++) {
       if (String(data[r][0]) === String(d.empId)) {
+        var whyDel = accountTouchError_(a.user, String(data[r][3]));
+        if (whyDel) return jsonRes({status:'err', code:'ROLE', msg:whyDel});
         sh.deleteRow(r + 1);
         bumpAuthCache_();
         return jsonRes({status:'ok'});
