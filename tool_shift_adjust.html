@@ -5,8 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>天鷹保全 · 缺班時數/調補班紀錄</title>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css">
-<script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js" defer></script>
+<link rel="stylesheet" href="ty_icons.css">
+<!-- 2026-12-13 效能：匯出用的 XLSX 改成按匯出時才載（ty_lazy.js） -->
+<script src="ty_lazy.js"></script>
 <!--
 =============================================================
 【GAS Web App 部署說明】
@@ -502,7 +503,10 @@ async function deleteRecord(id){
    匯出 Excel（目前分頁＋目前選擇月份的資料）
 ══════════════════════════════════════════ */
 function exportXlsx(){
-  if(typeof XLSX === 'undefined'){ toast('匯出元件尚未載入完成，稍後再試','err'); return; }
+  if(typeof XLSX === 'undefined'){
+    window.tyLoadScript('https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js', 'XLSX').then(exportXlsx, function(e){ toast('匯出元件載入失敗：'+e.message,'err'); });
+    return;
+  }
   var rows = recordsInMonth();
   if(!rows.length){ toast('這個月沒有資料可匯出','err'); return; }
 

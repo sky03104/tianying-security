@@ -5,15 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>天鷹保全 · 自動排哨工具</title>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@latest/tabler-icons.min.css">
-<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="ty_icons.css">
 <!-- React 18.3.1（天鷹規範：禁止 19.x） -->
 <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
 <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
 <!-- ExcelJS：產生 xlsx 用。原本用 SheetJS，但它的免費版不支援「寫入」框線/對齊/自動換行
      這類儲存格樣式（只能讀），2026-07-20 咖哩比對真實範本截圖才發現下載的檔案完全沒格式，
      實測確認 ExcelJS 免費版就能正確寫入這些樣式，換掉。 -->
-<script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
+<!-- 2026-12-13 效能：Excel 函式庫改成按下載時才載（ty_lazy.js），開工具少等 250KB -->
+<script src="ty_lazy.js"></script>
 <style>
 :root{
   --bg:#0A0C10; --surface:#0D0F14; --card:rgba(255,255,255,.03);
@@ -818,6 +818,7 @@ function applyNameDropdowns(wb, ws, rows, rosters) {
 try { if (typeof module !== 'undefined') Object.assign(module.exports, { buildNameCellPlan, nameCellTime, colLetter }); } catch (e) {}
 
 async function downloadXlsx(rows, dateStr, rosters) {
+  if (typeof ExcelJS === 'undefined') await window.tyLoadScript('https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js', 'ExcelJS');
   const wb = new ExcelJS.Workbook();
   // 列印設定直接寫進檔案，咖哩下載後開列印預覽就已經是「橫向＋A4＋縮成一頁」，
   // 不用每天手動重設（2026-08-07：原本沒寫 pageSetup，Excel 會套自己的預設＝直向不縮放）。

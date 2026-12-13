@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>天鷹保全 · 無線電管理</title>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@latest/tabler-icons.min.css">
-<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
-<script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
+<link rel="stylesheet" href="ty_icons.css">
+<!-- 2026-12-13 效能：匯出用的 XLSX 改成按匯出時才載（ty_lazy.js） -->
+<script src="ty_lazy.js"></script>
 <style>
 :root{
   --bg:#0A0C10; --surface:#0D0F14; --card:rgba(255,255,255,.03);
@@ -625,6 +625,10 @@ async function delRadio(id){
 
 /* ── 匯出 xlsx（照目前畫面的篩選結果匯出，看到什麼就匯出什麼）── */
 function exportXlsx(){
+    if (typeof XLSX === 'undefined') {
+      window.tyLoadScript('https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js', 'XLSX').then(exportXlsx, function(e){ toast('匯出元件載入失敗：'+e.message,'err'); });
+      return;
+    }
   try {
     var list = 排序(篩選(S.radios, { q:$('q').value, status:S.status, own:$('own').value }));
     if(!list.length){ toast('目前沒有可匯出的資料','err'); return; }

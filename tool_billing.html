@@ -5,13 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>天鷹保全 · 請款資料產生</title>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@latest/tabler-icons.min.css">
-<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="ty_icons.css">
 <!-- React 18.3.1（天鷹規範：禁止 19.x） -->
 <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
 <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
 <!-- ExcelJS：產生 xlsx（跟 tool_guard_gen.html 同一套，SheetJS 免費版不能寫樣式） -->
-<script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
+<!-- 2026-12-13 效能：Excel 函式庫改成按下載時才載（ty_lazy.js），開工具少等 250KB -->
+<script src="ty_lazy.js"></script>
 <style>
 :root{
   --bg:#0A0C10; --surface:#0D0F14; --card:rgba(255,255,255,.03);
@@ -1479,6 +1479,7 @@ function App() {
     setBusy(true);
     try {
       const cfg = { 民國年, 月, 主合約, items, 臨時項目: 臨時 };
+      if (typeof ExcelJS === 'undefined') await window.tyLoadScript('https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js', 'ExcelJS');
       const wb = buildWorkbook(ExcelJS, cfg);
       const buf = await wb.xlsx.writeBuffer();
       const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });

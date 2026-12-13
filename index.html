@@ -54,8 +54,10 @@
   <link rel="stylesheet" href="ui_fx.css">
   <script src="ui_fx.js"></script>
   <script src="react-bundle.js"></script>
-  <script defer src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js" onerror="window.XLSX={read:function(){return{Sheets:{},SheetNames:[]};},utils:{sheet_to_json:function(){return[];},decode_range:function(){return{s:{r:0,c:0},e:{r:0,c:0}};},encode_cell:function(){return'A1';}}}"></script>
+  <!-- 2026-12-13 效能：XLSX 只有上傳班表才用到，改成用到時才載（ty_lazy.js），開機少下載 308KB -->
+  <script src="ty_lazy.js"></script>
   <script>
+const XLSX_URL='https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js';
 const WORKFLOW_GAS_URL='https://script.google.com/macros/s/AKfycbzxjedGAbxj3G85zkybqoFoB-P7uQ9ycqdJZ7mzQ2Ax-vaxKgOTG60120PlGPbcNJpR/exec';
 function logWorkflow(tool,actionType,status){
   var u=JSON.parse(localStorage.getItem('hsh_session_user')||'{}');
@@ -63,8 +65,9 @@ function logWorkflow(tool,actionType,status){
   try{fetch(WORKFLOW_GAS_URL,{method:'POST',body:JSON.stringify({action:'logTask',tool,empId:u.empId,userName:u.name||'未知',actionType,status:status||'已完成'})});}catch(e){}
 }
 
-/* 航海日誌：每 60 秒檢查是否被管理員強制登出 */
-setInterval(function () {
+/* 航海日誌：每 60 秒檢查是否被管理員強制登出
+   2026-12-13 效能：App 在背景（鎖螢幕／切到 LINE）時不打，切回前景馬上補查一次，被踢的人不會漏掉 */
+function checkKickNow() {
   try {
     var u = JSON.parse(localStorage.getItem('hsh_session_user') || '{}');
     if (!u.empId) return;
@@ -81,7 +84,9 @@ setInterval(function () {
       })
       .catch(function () {});
   } catch (e) {}
-}, 60000);
+}
+setInterval(function () { if (document.visibilityState !== 'hidden') checkKickNow(); }, 60000);
+document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') checkKickNow(); });
 var useState=React.useState;var useEffect=React.useEffect;var useRef=React.useRef;var useCallback=React.useCallback;var useMemo=React.useMemo;var useReducer=React.useReducer;var useContext=React.useContext;var createContext=React.createContext;
 /* ① 首頁小卡數字跳動（2026-09-24）：值改變時從舊值滾到新值（第一次從 0 開始），約 0.7 秒。
    一定要用 React 元件做：從外面直接改 DOM 文字會把 React 自己的文字節點換掉，之後資料更新就不會顯示。
@@ -134,7 +139,7 @@ const REPORT_GAS_URL      = 'https://script.google.com/macros/s/AKfycbwHXlwTMmJy
 // 任何工具（index.html或任一tool_*.html）的前端有改動 → 整數+1；
 // 任何工具的後端（內嵌GAS_CODE或獨立.gs檔）有改動 → 小數+1。
 // 純視覺標示，方便比對現場看到的是不是最新版本，改完任何工具記得同步更新這裡。
-const APP_VERSION = '90.51';
+const APP_VERSION = '91.51';
 
 /* ── 每人每月請假天數上限（2026-10-02 新增）──
    全部假別合計；待審核＋已核准都算、已拒絕不算；同一天重複申請只算一次。
@@ -177,7 +182,9 @@ function 月請假天數_(taken, newDates, ym) {
     var now = Date.now();
     if (now - lastCheck < MIN_GAP) return;
     lastCheck = now;
-    fetch('./index.html?_=' + now, { cache: 'no-store' })
+    // 2026-12-13 效能：原本 no-store＋時間戳每次都重抓整份 117KB；改成固定網址＋no-cache，
+    // 瀏覽器帶 ETag 去問伺服器，沒改版就回 304（幾乎零流量），有改版才下載新的。
+    fetch('./index.html', { cache: 'no-cache' })
       .then(function(r){ return r.text(); })
       .then(function(txt){
         var m = txt.match(/const APP_VERSION\s*=\s*['"]([^'"]+)['"]/);
@@ -190,7 +197,7 @@ function 月請假天數_(taken, newDates, ym) {
   } else {
     check();
   }
-  setInterval(check, MIN_GAP + 1000); // 每5分鐘檢查一次（多 1 秒避免剛好卡在節流邊界被跳過）
+  setInterval(function(){ if (document.visibilityState !== 'hidden') check(); }, MIN_GAP + 1000); // 每5分鐘檢查一次（多 1 秒避免剛好卡在節流邊界被跳過）
   document.addEventListener('visibilitychange', function(){
     if (document.visibilityState === 'visible') check();
   });
@@ -1850,7 +1857,10 @@ function ok(obj) {
                     T("讀取失敗：" + ex.message, "err");
                 }
             };
-            r.readAsBinaryString(f);
+            // 2026-12-13 效能：XLSX 改成第一次上傳班表時才下載（ty_lazy.js）
+            window.tyLoadScript(XLSX_URL, 'XLSX')
+                .then(() => r.readAsBinaryString(f))
+                .catch(err => T("Excel 解析元件載入失敗：" + err.message, "err"));
         }
         function doUpload() {
             if (!prev)
@@ -2679,6 +2689,8 @@ function MascotWidget({ empId }) {
         },
             React.createElement("img", {
                 src: activeChar.img, alt: activeChar.name, draggable: false,
+                // 2026-12-13 效能：吉祥物動畫檔 300～500KB，設低優先，不跟開機的資料請求搶頻寬
+                fetchPriority: 'low', decoding: 'async',
                 style: { width: '100%', height: '100%', objectFit: 'contain', filter: 'drop-shadow(0 6px 10px rgba(0,0,0,.45))', pointerEvents: 'none' }
             })),
         open && React.createElement("div", { className: "modal-overlay", onClick: () => setOpen(false) },
