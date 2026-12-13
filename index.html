@@ -139,7 +139,7 @@ const REPORT_GAS_URL      = 'https://script.google.com/macros/s/AKfycbwHXlwTMmJy
 // 任何工具（index.html或任一tool_*.html）的前端有改動 → 整數+1；
 // 任何工具的後端（內嵌GAS_CODE或獨立.gs檔）有改動 → 小數+1。
 // 純視覺標示，方便比對現場看到的是不是最新版本，改完任何工具記得同步更新這裡。
-const APP_VERSION = '91.52';
+const APP_VERSION = '92.53';
 
 /* ── 每人每月請假天數上限（2026-10-02 新增）──
    全部假別合計；待審核＋已核准都算、已拒絕不算；同一天重複申請只算一次。
@@ -264,11 +264,13 @@ async function syncUserPwToCloud(empId, pw) {
     try {
         const body = new FormData();
         body.append('action', 'updateUser');
-        body.append('data', JSON.stringify({ empId: empId, pw: pw }));
+        /* 2026-12-13：帳號管理 action 改成要登入通行證，且限隊長以上 */
+        body.append('data', JSON.stringify({ empId: empId, pw: pw, token: getAuthToken() }));
         const res = await fetch(ACCOUNT_GAS_URL, { method: 'POST', body });
         const d = await res.json();
-        return !!(d && d.status === 'ok');
-    } catch (e) { return false; }
+        /* 回傳空字串＝成功；否則回傳失敗原因（給畫面顯示） */
+        return (d && d.status === 'ok') ? '' : ((d && d.msg) || '雲端未更新');
+    } catch (e) { return '網路連線失敗'; }
 }
 /* ── 後端登入驗證（2026-07-26）───────────────────────────────
    原本密碼比對是在前端做的，代表全公司的密碼必須跟著這個檔案一起
@@ -2527,9 +2529,9 @@ function UsersTab({ userDb, setUserDb, showToast, setSelectedUser, canEdit }) {
                                原本是先改本機再背景同步，同步失敗時畫面已經說「已重設」了。
                                另外前端不再保存密碼，只更新「是否為預設密碼」這個標記。 */
                             const target = resetTarget;
-                            const ok = await syncUserPwToCloud(target.empId, newPwInput);
-                            if (!ok) {
-                                showToast('❌ 密碼重設失敗，雲端未更新，請再試一次', 'err');
+                            const errMsg = await syncUserPwToCloud(target.empId, newPwInput);
+                            if (errMsg) {
+                                showToast('❌ 密碼重設失敗：' + errMsg, 'err');
                                 return;
                             }
                             setUserDb(prev => ({ ...prev, [target.empId]: { ...prev[target.empId], isDefaultPw: (newPwInput === '123') } }));
@@ -2540,9 +2542,9 @@ function UsersTab({ userDb, setUserDb, showToast, setSelectedUser, canEdit }) {
                             cursor: 'pointer', fontFamily: "'Microsoft JhengHei',sans-serif" } }, "\u78BA\u8A8D\u91CD\u8A2D"),
                     React.createElement("button", { onClick: async () => {
                             const target = resetTarget;
-                            const ok = await syncUserPwToCloud(target.empId, '123');
-                            if (!ok) {
-                                showToast('❌ 還原失敗，雲端未更新，請再試一次', 'err');
+                            const errMsg = await syncUserPwToCloud(target.empId, '123');
+                            if (errMsg) {
+                                showToast('❌ 還原失敗：' + errMsg, 'err');
                                 return;
                             }
                             setUserDb(prev => ({ ...prev, [target.empId]: { ...prev[target.empId], isDefaultPw: true } }));
@@ -4531,6 +4533,7 @@ function App() {
                                     try {
                                         const body = new URLSearchParams();
                                         body.append('action', 'reviewApplication');
+                                        body.append('token', getAuthToken());
                                         body.append('id', String(p.id));
                                         body.append('decision', 'approved');
                                         const res = await fetch(ACCOUNT_GAS_URL, { method: 'POST', body });
@@ -4550,6 +4553,7 @@ function App() {
                                     try {
                                         const body = new URLSearchParams();
                                         body.append('action', 'reviewApplication');
+                                        body.append('token', getAuthToken());
                                         body.append('id', String(p.id));
                                         body.append('decision', 'rejected');
                                         const res = await fetch(ACCOUNT_GAS_URL, { method: 'POST', body });
@@ -5787,6 +5791,7 @@ function App() {
                                             dept: selectedUser.dept,
                                             status: selectedUser.status,
                                             shift: newShift,
+                                            token: getAuthToken(),
                                         }));
                                         const res = await fetch(ACCOUNT_GAS_URL, { method: 'POST', body });
                                         const dd = await res.json();
