@@ -134,7 +134,7 @@ const REPORT_GAS_URL      = 'https://script.google.com/macros/s/AKfycbwHXlwTMmJy
 // 任何工具（index.html或任一tool_*.html）的前端有改動 → 整數+1；
 // 任何工具的後端（內嵌GAS_CODE或獨立.gs檔）有改動 → 小數+1。
 // 純視覺標示，方便比對現場看到的是不是最新版本，改完任何工具記得同步更新這裡。
-const APP_VERSION = '88.51';
+const APP_VERSION = '90.51';
 
 /* ── 每人每月請假天數上限（2026-10-02 新增）──
    全部假別合計；待審核＋已核准都算、已拒絕不算；同一天重複申請只算一次。
@@ -2848,9 +2848,12 @@ function App() {
        之後每次換畫面回報 tianying_toolNav {depth}。depth>0＝工具停在子畫面，主控台的「返回」先叫工具退一層，
        在工具首頁（depth 0）才關閉工具回 App 首頁。工具沒支援（沒回報）就維持 0＝原本的直接關閉。 */
     const toolDepthRef = useRef(0);
+    const [toolDepth, setToolDepth] = useState(0);              // 工具內部目前第幾層（0＝工具首頁），歷史紀錄的層級要算它
+    const toolBackPending = useRef({ depth: 0, t: 0 });          // 已叫工具退一層但它還沒回應：用來辨識「工具卡死」
     const onToolFrameLoad = useCallback((ev) => {
         setFrameLoading(false);
-        toolDepthRef.current = 0; // 新載入的工具一律從首頁（層級 0）開始，不沿用上一個工具／上次的殘值
+        toolDepthRef.current = 0; setToolDepth(0); // 新載入的工具一律從首頁（層級 0）開始，不沿用上一個工具／上次的殘值
+        toolBackPending.current = { depth: 0, t: 0 };
         try { if (ev && ev.target && ev.target.contentWindow) ev.target.contentWindow.postMessage({ type: 'tianying_toolHost', v: 1 }, '*'); } catch (e) { }
     }, []);
     /* ③（必須放在 activeToolId／postView 宣告之後，否則開機就 TDZ 錯誤整個白屏）換工具（或明日哨表切今天/明天，iframe 會重新載入）就重新顯示載入骨架 */
@@ -2977,7 +2980,11 @@ function App() {
             // 內嵌工具回報目前停在第幾層（只信目前這個工具 iframe 送來的）
             if (e.data && e.data.type === 'tianying_toolNav') {
                 const fr = document.querySelector('.fx-tool-sheet iframe');
-                if (fr && e.source === fr.contentWindow) toolDepthRef.current = e.data.depth > 0 ? 1 : 0;
+                if (fr && e.source === fr.contentWindow) {
+                    const dep = Math.max(0, Math.min(6, parseInt(e.data.depth, 10) || 0));
+                    toolDepthRef.current = dep; setToolDepth(dep);
+                    toolBackPending.current = { depth: 0, t: 0 }; // 工具有回報＝它還活著
+                }
                 return;
             }
             if (e.data && e.data.type === 'tianying_scheduleUpdate') {
@@ -2993,7 +3000,7 @@ function App() {
                     setActiveToolId(null);
                     setTimeout(() => setActiveToolId(tid), 250);
                 } else if (e.data.externalUrl) {
-                    window.location.href = e.data.externalUrl;
+                    if (leaveToRef.current) leaveToRef.current(e.data.externalUrl); else window.location.href = e.data.externalUrl;
                 }
             }
         };
@@ -3904,6 +3911,167 @@ function App() {
     const canManageAnn = CAN_MANAGE_ROLES.includes(currentUser === null || currentUser === void 0 ? void 0 : currentUser.role);
     const canManageDirective = CAN_MANAGE_ROLES.includes(currentUser === null || currentUser === void 0 ? void 0 : currentUser.role);
     const categories = [...new Set(tools.map(t => t.category))];
+
+    /* ══════ 手機「返回」整合（2026-12-13，咖哩選方案 A）══════
+       目標：Android 系統返回手勢／按鈕、iPhone 邊緣返回、以及左緣右滑，都是「關掉最上面一層」，
+       而不是直接把整個 App 退出去（原本 App 完全沒用歷史紀錄，系統返回＝離開 App）。
+       做法：①把畫面上「蓋上去的東西」依序列成層級（註冊頁、分頁、各彈窗、工具、工具內部子畫面…）
+            ②每多一層就 pushState 一筆，歷史紀錄的位置永遠＝畫面層級數
+            ③收到返回（popstate）就關最上面 (層級數-目標位置) 層；用畫面按鈕關掉則自動 go(-k) 把歷史退回去
+       ⚠️ 這段用到的 state 都宣告在前面，且必須放在下面幾個提前 return 之前（Hook 不能在提前 return 之後）。 */
+    const closeToolAnimated = () => {
+        /* 先播 0.2 秒滑出再關；手機開「減少動態效果」就直接關 */
+        if (toolClosing) return;
+        if (window.fxReduced && window.fxReduced()) { setActiveToolId(null); return; }
+        setToolClosing(true);
+        setTimeout(() => { setActiveToolId(null); setToolClosing(false); }, 200);
+    };
+    /* 工具停在子畫面→叫它退一層（它退完會回報新層級，歷史紀錄跟著退）；在工具首頁→關閉工具。
+       工具叫了不回應（卡死）：5 秒內再按一次就直接關掉，不會被困住 */
+    const backInsideTool = () => {
+        const d = toolDepthRef.current, pend = toolBackPending.current;
+        const fr = document.querySelector('.fx-tool-sheet iframe');
+        if (d > 0 && fr && fr.contentWindow && !(pend.depth === d && Date.now() - pend.t < 5000)) {
+            try { toolBackPending.current = { depth: d, t: Date.now() }; fr.contentWindow.postMessage({ type: 'tianying_toolBack' }, '*'); return; } catch (e) { }
+        }
+        closeToolAnimated();
+    };
+    // 由下而上的層級清單（越後面越上層）。固定優先序：彈窗 > 工具 > 全螢幕頁 > 分頁
+    const layers = [];
+    if (page === 'register') {
+        layers.push({ k: 'reg', close: () => setPage('login') });
+        if (regStep > 1) layers.push({ k: 'regStep', close: () => setRegStep(1) });
+    }
+    if (page === 'main') {
+        if (tab !== 'home') layers.push({ k: 'tab', close: () => setTab('home') });
+        if (showBulletin) layers.push({ k: 'bulletin', close: () => { setShowBulletin(false); setEditingAnn(null); } });
+        if (showBulletin && editingAnn) layers.push({ k: 'editAnn', close: () => setEditingAnn(null) });
+        if (showDirectives) layers.push({ k: 'directives', close: () => { setShowDirectives(false); setEditingDirective(null); } });
+        if (showDirectives && editingDirective) layers.push({ k: 'editDirective', close: () => setEditingDirective(null) });
+        if (showLeave) layers.push({ k: 'leave', close: () => setShowLeave(false) });
+        if (editingLeave) layers.push({ k: 'editLeave', close: () => setEditingLeave(null) });
+        if (activeToolId) {
+            layers.push({ k: 'tool', close: closeToolAnimated });
+            for (let i = 0; i < toolDepth; i++) layers.push({ k: 'toolInner', close: backInsideTool });
+        }
+        if (showNotices) layers.push({ k: 'notices', close: () => setShowNotices(false) });
+        if (changePwModal) layers.push({ k: 'changePw', close: () => setChangePwModal(false) });
+        if (lineBindModal) layers.push({ k: 'lineBind', close: () => setLineBindModal(false) });
+        if (editingTool) layers.push({ k: 'editTool', close: () => setEditingTool(null) });
+    }
+    const layersRef = useRef(layers); layersRef.current = layers;
+    const hist = useRef({ n: 0, suppress: 0, afterUnwind: null });     // n＝歷史紀錄目前記著的層級數；suppress＝程式主動 go() 還沒回來的次數（那次 popstate 要忽略）
+    const syncRef = useRef(null), closeTopRef = useRef(null), userBackRef = useRef(null), leaveToRef = useRef(null);
+    const curTy = () => { try { const st = history.state; return (st && typeof st.ty === 'number') ? st.ty : 0; } catch (e) { return 0; } };
+    // 關最上面 n 層。工具本身在被關的範圍內時，內部子畫面不用一層一層退（整個工具都關了）
+    const closeTopN = (n) => {
+        const ls = layersRef.current;
+        const top = ls.slice(Math.max(0, ls.length - n)).reverse();
+        const hasTool = top.some(l => l.k === 'tool');
+        top.forEach(l => { if (hasTool && l.k === 'toolInner') return; try { l.close(); } catch (e) { } });
+    };
+    const syncHistory = () => {
+        const H = hist.current;
+        if (H.suppress > 0) return;                // 還有 go() 沒回來，等它回來再對
+        const depth = layersRef.current.length;
+        const cur = curTy();
+        if (cur !== H.n) H.n = cur;                // 對不上＝紀錄被瀏覽器／重新整理動過，以實際位置為準，絕不憑記憶亂 go
+        if (depth > H.n) {
+            for (let i = H.n + 1; i <= depth; i++) { try { history.pushState({ ty: i }, ''); } catch (e) { } }
+            H.n = depth;
+        } else if (depth < H.n) {                  // 用畫面按鈕關掉了層級（不是按返回）：把歷史退回去
+            const k = H.n - depth;
+            H.n = depth; H.suppress++;
+            try { history.go(-k); } catch (e) { H.suppress--; }
+        }
+    };
+    const userBack = () => { if (hist.current.n > 0) { try { history.back(); return; } catch (e) { } } closeTopN(1); };
+    /* 跳到外部整頁工具（事故報告、請款…）前，先把自己疊的層級退乾淨再跳。
+       不退的話，歷史紀錄裡會留著「層級 N」的舊標記：用系統返回回來時，App 重新載入後發現標記對不上，
+       得再 go(-N) 退回底層——那會讓 App 連續載入兩次（畫面閃一下）。退乾淨再跳，回來就是乾淨的底層。 */
+    const leaveTo = (url) => {
+        const H = hist.current;
+        const go = () => { window.location.href = url; };
+        const k = curTy();
+        if (k > 0 && H.suppress === 0) {
+            H.n = 0; H.suppress++; H.afterUnwind = go;
+            try { history.go(-k); } catch (e) { H.suppress--; H.afterUnwind = null; go(); return; }
+            // 保底：瀏覽器沒回 popstate 也要跳，不能讓使用者按了沒反應
+            setTimeout(() => { if (H.afterUnwind) { const f = H.afterUnwind; H.afterUnwind = null; H.suppress = 0; f(); } }, 600);
+        } else go();
+    };
+    leaveToRef.current = leaveTo;
+    syncRef.current = syncHistory; closeTopRef.current = closeTopN; userBackRef.current = userBack;
+    // 啟動：重新整理後歷史紀錄可能還留著上次的層級標記，記下來，下一個 effect 會把它退回最底層
+    useEffect(() => { const t0 = curTy(); if (t0 > 0) hist.current.n = t0; }, []);
+    useEffect(() => { syncRef.current(); }, [layers.length]);
+    useEffect(() => {
+        const onPop = (e) => {
+            const H = hist.current;
+            if (H.suppress > 0) {
+                H.suppress--;
+                if (H.suppress === 0) {
+                    if (H.afterUnwind) { const f = H.afterUnwind; H.afterUnwind = null; f(); return; } // 層級退完了，這時才跳到外部頁
+                    setTimeout(() => syncRef.current && syncRef.current(), 0);
+                }
+                return;
+            }
+            const st = e.state;
+            const target = (st && typeof st.ty === 'number') ? st.ty : 0;
+            const depth = layersRef.current.length;
+            H.n = target;
+            if (target < depth) {
+                closeTopRef.current(depth - target);
+                // 工具卡死沒回應時，畫面層級沒降、歷史卻已退一格：稍後補回去對齊
+                setTimeout(() => syncRef.current && syncRef.current(), 700);
+            } else if (target > depth) {           // 往前，或殘留的舊紀錄：拉回跟畫面層級一致
+                H.n = depth; H.suppress++;
+                try { history.go(-(target - depth)); } catch (err) { H.suppress--; }
+            }
+        };
+        window.addEventListener('popstate', onPop);
+        return () => window.removeEventListener('popstate', onPop);
+    }, []);
+    /* 左緣右滑返回：有任何一層開著時，螢幕最左邊蓋一條 20px 透明感應帶（蓋在 iframe 工具上面，
+       iframe 裡的觸控事件傳不出來，只能這樣接）。只在 touchend 才判斷——iPhone／Android 的系統邊緣手勢
+       一旦接手，頁面會收到 touchcancel，這裡就不會再重複觸發；系統沒接手時才由這裡補上。
+       感應帶從標題列下方開始，不擋住工具標題列的返回鈕。 */
+    const hasLayers = layers.length > 0;
+    useEffect(() => {
+        if (!hasLayers) return;
+        const strip = document.createElement('div');
+        strip.id = 'ty-edge-strip';
+        strip.style.cssText = 'position:fixed;left:0;top:56px;bottom:0;width:20px;z-index:9990;touch-action:none;';
+        const hint = document.createElement('div');
+        hint.id = 'ty-edge-hint';
+        hint.textContent = '‹';
+        hint.style.cssText = 'position:fixed;left:-48px;top:50%;margin-top:-22px;width:44px;height:44px;border-radius:50%;background:rgba(10,12,16,.92);border:2px solid rgba(212,168,0,.6);color:#FFD700;font-size:24px;font-weight:900;display:flex;align-items:center;justify-content:center;z-index:9991;pointer-events:none;opacity:0;';
+        document.body.appendChild(strip); document.body.appendChild(hint);
+        const THRESH = 64;
+        let s = null;
+        const reset = () => { s = null; hint.style.transition = 'left .15s,opacity .12s'; hint.style.opacity = '0'; hint.style.left = '-48px'; };
+        strip.addEventListener('touchstart', ev => { const t = ev.touches[0]; s = { x: t.clientX, y: t.clientY, t: Date.now() }; hint.style.transition = 'none'; }, { passive: true });
+        strip.addEventListener('touchmove', ev => {
+            if (!s) return;
+            const t = ev.touches[0], dx = t.clientX - s.x, dy = t.clientY - s.y;
+            if (dx > 8 && Math.abs(dy) <= dx * 0.7) {
+                hint.style.opacity = String(Math.min(1, dx / THRESH));
+                hint.style.left = (Math.min(dx, 110) * 0.7 - 40) + 'px';
+                hint.style.borderColor = dx >= THRESH ? '#FFD700' : 'rgba(212,168,0,.6)';
+            } else { hint.style.opacity = '0'; }
+        }, { passive: true });
+        strip.addEventListener('touchend', ev => {
+            if (!s) return;
+            const t = ev.changedTouches[0], dx = t.clientX - s.x, dy = t.clientY - s.y, dt = Date.now() - s.t;
+            const ok = dx >= THRESH && Math.abs(dy) <= dx * 0.7 && dt < 900;
+            reset();
+            if (ok && userBackRef.current) userBackRef.current();
+        }, { passive: true });
+        strip.addEventListener('touchcancel', reset, { passive: true });
+        return () => { strip.remove(); hint.remove(); };
+    }, [hasLayers]);
+    // 工具關掉時把殘留的工具層級歸 0
+    useEffect(() => { if (!activeToolId) { toolDepthRef.current = 0; setToolDepth(0); toolBackPending.current = { depth: 0, t: 0 }; } }, [activeToolId]);
     if (page === "login")
         return (React.createElement("div", { className: "app" },
             React.createElement("style", null, css),
@@ -4100,11 +4268,11 @@ function App() {
                     React.createElement("div", { className: "stat-num", style: { fontSize: 18, marginTop: 2 } }, new Date().toLocaleDateString('zh-TW', { month: '2-digit', day: '2-digit' }).replace('/', '-')),
                     React.createElement("div", { className: "stat-lbl" }, "\u4ECA\u5929\u65E5\u671F")))),
             (['executive', 'admin'].includes(currentUser === null || currentUser === void 0 ? void 0 : currentUser.role)) && (React.createElement("div", { className: "stat-row" },
-                React.createElement("div", { className: "stat-card", style: { cursor: 'pointer' }, onClick: () => { window.location.href = 'tool_report.html?mode=admin&empId=' + encodeURIComponent((currentUser && currentUser.empId) || ''); } },
+                React.createElement("div", { className: "stat-card", style: { cursor: 'pointer' }, onClick: () => { leaveTo('tool_report.html?mode=admin&empId=' + encodeURIComponent((currentUser && currentUser.empId) || '')); } },
                     React.createElement("div", { style: { fontSize: 18, marginBottom: 2 } }, "\uD83D\uDCCB"),
                     React.createElement("div", { className: "stat-num", style: { color: pendingReports.filter(r => r['\u72C0\u614B'] !== '\u5DF2\u8655\u7406').length > 0 ? '#F87171' : 'var(--success)' } }, React.createElement(CountUp, { value: pendingReports.filter(r => r['\u72C0\u614B'] !== '\u5DF2\u8655\u7406').length })),
                     React.createElement("div", { className: "stat-lbl" }, "\u5F85\u5BE9\u5831\u544A")),
-                React.createElement("div", { className: "stat-card", style: { cursor: 'pointer' }, onClick: () => { window.location.href = 'tool_feedback.html?mode=admin&empId=' + encodeURIComponent((currentUser && currentUser.empId) || ''); } },
+                React.createElement("div", { className: "stat-card", style: { cursor: 'pointer' }, onClick: () => { leaveTo('tool_feedback.html?mode=admin&empId=' + encodeURIComponent((currentUser && currentUser.empId) || '')); } },
                     React.createElement("div", { style: { fontSize: 18, marginBottom: 2 } }, "\uD83C\uDFC5"),
                     React.createElement("div", { className: "stat-num", style: { color: pendingFeedback.filter(r => r['\u72C0\u614B'] !== '\u5DF2\u8655\u7406').length > 0 ? '#FB923C' : 'var(--success)' } }, React.createElement(CountUp, { value: pendingFeedback.filter(r => r['\u72C0\u614B'] !== '\u5DF2\u8655\u7406').length })),
                     React.createElement("div", { className: "stat-lbl" }, "\u5F85\u8655\u7406\u8868\u63DA/\u53CD\u61C9")))),
@@ -4123,7 +4291,7 @@ function App() {
                     setActiveToolId(tool.toolId);
                 }
                 else if (tool.externalUrl) {
-                    window.location.href = tool.externalUrl + (tool.externalUrl.indexOf('?') > -1 ? '&' : '?') + 'empId=' + encodeURIComponent((currentUser && currentUser.empId) || '');
+                    leaveTo(tool.externalUrl + (tool.externalUrl.indexOf('?') > -1 ? '&' : '?') + 'empId=' + encodeURIComponent((currentUser && currentUser.empId) || ''));
                 }
                 else {
                     showToast(`📂 開啟：${tool.name}`);
@@ -4165,7 +4333,7 @@ function App() {
                                 setActiveToolId(tool.toolId);
                             }
                             else if (tool.externalUrl) {
-                                window.location.href = tool.externalUrl + (tool.externalUrl.indexOf('?') > -1 ? '&' : '?') + 'empId=' + encodeURIComponent((currentUser && currentUser.empId) || '');
+                                leaveTo(tool.externalUrl + (tool.externalUrl.indexOf('?') > -1 ? '&' : '?') + 'empId=' + encodeURIComponent((currentUser && currentUser.empId) || ''));
                             }
                             else {
                                 showToast(`📂 開啟：${tool.name}`);
@@ -4523,19 +4691,8 @@ function App() {
                     padding: '10px 14px', background: 'rgba(10,12,16,.95)',
                     borderBottom: '1px solid rgba(212,168,0,.2)', flexShrink: 0 } },
                 React.createElement("button", { id: 'hsh-tool-back-btn', onClick: () => {
-                        /* 先播 0.2 秒滑出再關；手機開「減少動態效果」就直接關 */
                         if (toolClosing) return;
-                        /* 工具停在子畫面：先叫它退一層，不關工具。把層級先歸 0——工具若真的還在子畫面
-                           （例如 設定→車況設定 退到 設定）會馬上重新回報 1；若工具卡死沒回應，再按一次就能關掉 */
-                        if (toolDepthRef.current > 0) {
-                            const fr = document.querySelector('.fx-tool-sheet iframe');
-                            if (fr && fr.contentWindow) {
-                                try { toolDepthRef.current = 0; fr.contentWindow.postMessage({ type: 'tianying_toolBack' }, '*'); return; } catch (e) { }
-                            }
-                        }
-                        if (window.fxReduced && window.fxReduced()) { setActiveToolId(null); return; }
-                        setToolClosing(true);
-                        setTimeout(() => { setActiveToolId(null); setToolClosing(false); }, 200);
+                        backInsideTool(); /* 工具停在子畫面→退一層；在工具首頁→關閉（先播 0.2 秒滑出）。與系統返回手勢共用同一套 */
                     }, style: { background: 'rgba(255,255,255,.07)', border: '1px solid rgba(255,255,255,.12)',
                         borderRadius: 8, color: '#F5F5F5', padding: '6px 12px', cursor: 'pointer',
                         fontSize: 13, fontFamily: "'Microsoft JhengHei',sans-serif", display: 'flex', alignItems: 'center', gap: 6 } }, "\u2190 \u8FD4\u56DE"),
