@@ -38,7 +38,7 @@ function build() {
     },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
     CacheService: { getScriptCache: () => ({ get: k => cache[k] || null, put: (k, v) => { cache[k] = v; }, remove: k => { delete cache[k]; } }) },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] || null }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] || null, setProperty: (k, v) => { props[k] = v; } }) },
     UrlFetchApp: {
       fetch(url, opt) {
         oauthCalls.push({ url, opt });
@@ -258,6 +258,50 @@ function ok(name, c) { if (c) pass++; else { fail++; console.log('FAIL', name); 
   const r3 = t.ctx.notifyNewFeedbackAction_(ev({ type: 'report', target: '被檢舉者甲甲', category: '態度', date: '12/13' }));
   ok('反應：兩位主管都收到手機通知、不發 LINE', r3.appPushed === 2 && r3.pushed === 0 && t.flexCalls.length === 0);
   ok('反應：推播不含對象姓名', !JSON.stringify(t.sentToFcm).includes('被檢舉者甲甲') && !JSON.stringify(t.notices).includes('被檢舉者甲甲'));
+}
+// ── 巡檢／洽公證逾期／公告／明日哨點提醒 ──
+{
+  const mk = () => { const t = build(), c = t.ctx; t.props.FCM_SERVICE_ACCOUNT = SA;
+    c.registerPush(ev({ token: 'tkA', fcmToken: TK(1) })); c.registerPush(ev({ token: 'tkB', fcmToken: TK(2) })); c.registerPush(ev({ token: 'tkC', fcmToken: TK(3) }));
+    t.sentToFcm.length = 0; return t; };
+  // 巡檢：只推組長以上三種角色
+  let t = mk(); t.props.PATROL_SECRET = 's3';
+  const users = [['101','甲','', 'leader','', 'active'], ['102','乙','', 'fulltime','', 'active'], ['103','丙','', 'captain','', 'active']];
+  t.ctx.getUserDbSheet_ = () => ({ getDataRange: () => ({ getValues: () => [['工號']].concat(users) }) });
+  let r = t.ctx.addPatrolNoticesAction_({ parameter: { data: JSON.stringify({ secret: 's3', title: '🔴 打烊0筆', body: 'x' }) } });
+  ok('巡檢：寫站內通知並推給組長與隊長', r.count === 2 && r.appPushed === 2 && t.sentToFcm.length === 2);
+  ok('巡檢：類型預設 patrol', t.notices.every(n => n.type === 'patrol'));
+  r = t.ctx.addPatrolNoticesAction_({ parameter: { data: JSON.stringify({ secret: 's3', type: 'visitorOverdue', title: 't', body: 'b' }) } });
+  ok('洽公證逾期：類型 visitorOverdue 通過白名單', t.notices.some(n => n.type === 'visitorOverdue'));
+  r = t.ctx.addPatrolNoticesAction_({ parameter: { data: JSON.stringify({ secret: 's3', type: 'evil', title: 't', body: 'b' }) } });
+  ok('亂給類型 → 退回 patrol', !t.notices.some(n => n.type === 'evil'));
+  const n0 = t.sentToFcm.length;
+  r = t.ctx.addPatrolNoticesAction_({ parameter: { data: JSON.stringify({ secret: 'bad', title: 't' }) } });
+  ok('暗號錯誤不推', r.code === 'FORBIDDEN' && t.sentToFcm.length === n0);
+  // 公告
+  t = mk();
+  t.ctx.pushNewAnnouncements_([{ id: 1, title: '舊', content: 'a' }, { id: 2, title: '新公告', content: '內容很長'.repeat(30) }], { '1': true });
+  ok('公告：只推新增的、推給全部裝置', t.sentToFcm.length === 3 && t.sentToFcm[0].m.notification.title.includes('新公告'));
+  ok('公告：內文截斷', t.sentToFcm[0].m.notification.body.length <= 81);
+  t.sentToFcm.length = 0;
+  t.ctx.pushNewAnnouncements_([{ id: 1, title: '舊', content: '改過' }], { '1': true });
+  ok('公告：編輯舊公告不推', t.sentToFcm.length === 0);
+  t.ctx.pushNewAnnouncements_([{ id: 5, title: 'x', content: 'y' }], {});
+  ok('公告：舊清單空（首次）不推', t.sentToFcm.length === 0);
+  t.ctx.pushNewAnnouncements_([1,2,3,4,5].map(i => ({ id: 10 + i, title: 'n' + i, content: 'c' })), { '1': true });
+  ok('公告：一次最多 3 則', t.sentToFcm.length === 9);
+  // 明日哨點提醒
+  t = mk();
+  t.ctx.parsePostSheet_ = () => ({ dateInfo: { label: '12/14' }, hit: { '101': { name: '甲', posts: [{ loc: 'A哨', time: '0800-2000' }, { loc: 'B哨', time: '2000-0800' }] }, '102': { name: '乙', posts: [] }, '999': { name: '無手機', posts: [{ loc: 'C', time: '1' }] } } });
+  t.ctx.checkDateMatch_ = () => ({ match: true });
+  t.ctx.pushMyTomorrowPostScheduled_();
+  const mine = t.sentToFcm.filter(x => x.m.notification.title.includes('明日哨點'));
+  ok('明日哨點：只推有排班且有手機的人（1 支）', mine.length === 1 && mine[0].m.notification.body.includes('A哨') && mine[0].m.notification.body.includes('B哨'));
+  t.sentToFcm.length = 0; t.ctx.pushMyTomorrowPostScheduled_();
+  ok('明日哨點：同一天不重複推', t.sentToFcm.length === 0);
+  t = mk(); t.ctx.parsePostSheet_ = () => ({ dateInfo: { label: '12/13' }, hit: { '101': { name: '甲', posts: [{ loc: 'A', time: '1' }] } } });
+  t.ctx.checkDateMatch_ = () => ({ match: false }); t.ctx.pushMyTomorrowPostScheduled_();
+  ok('明日哨點：哨表日期不是明天 → 不推', t.sentToFcm.length === 0);
 }
 // ── 路由 ──
 ok('doPost 路由有三個新 action', ['registerPush', 'unregisterPush', 'sendTestPush'].every(a => src.includes("action === '" + a + "'")));
