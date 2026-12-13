@@ -84,7 +84,7 @@ function logWorkflow(tool,actionType,status){
     @keyframes popIn{from{opacity:0;transform:scale(.95)}}
     .cfm-top{display:flex;align-items:center;gap:12px;margin-bottom:12px}
     .cfm-thumb{width:72px;height:54px;border-radius:8px;object-fit:cover;flex-shrink:0;border:1px solid rgba(255,255,255,.15)}
-    .cfm-plate-wrap{flex:1}
+    .cfm-plate-wrap{flex:1;min-width:0}
     .cfm-plate{width:100%;background:rgba(0,0,0,.3);border:1px solid rgba(255,215,0,.3);border-radius:10px;padding:8px 10px;font-size:26px;font-weight:900;letter-spacing:3px;text-align:center;color:#FFD700;font-family:inherit;outline:none;text-transform:uppercase;-webkit-appearance:none}
     .cfm-plate:focus{border-color:#FFD700}
     .cfm-count{font-size:11px;color:#4ADE80;text-align:center;margin-bottom:10px;font-weight:600}
@@ -100,8 +100,10 @@ function logWorkflow(tool,actionType,status){
     .err-card.manual .err-lbl{color:#818CF8}
     .err-lbl{font-size:13px;color:#F87171;font-weight:700;margin-bottom:10px;display:flex;align-items:center;gap:7px}
     .err-input-row{display:flex;gap:8px}
-    .err-plate{flex:1;background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.15);border-radius:10px;padding:10px;font-size:20px;font-weight:800;letter-spacing:2px;text-align:center;color:#FFD700;font-family:inherit;outline:none;text-transform:uppercase;-webkit-appearance:none}
-    .err-send{background:linear-gradient(135deg,#16A34A,#22C55E);border:none;color:#fff;border-radius:10px;padding:10px 18px;font-size:14px;font-weight:800;cursor:pointer;font-family:inherit;flex-shrink:0}
+    /* 2026-12-13：<input> 有「約20字寬」的內建最小寬度，flex:1 不加 min-width:0 就不肯縮，
+       Android Chrome 在 20px 粗體＋字距下算出 290px，窄於 395px 的螢幕上「登記」按鈕會被擠出畫面 */
+    .err-plate{flex:1 1 0;min-width:0;width:100%;background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.15);border-radius:10px;padding:10px;font-size:20px;font-weight:800;letter-spacing:2px;text-align:center;color:#FFD700;font-family:inherit;outline:none;text-transform:uppercase;-webkit-appearance:none}
+    .err-send{background:linear-gradient(135deg,#16A34A,#22C55E);border:none;color:#fff;border-radius:10px;padding:10px 18px;font-size:14px;font-weight:800;cursor:pointer;font-family:inherit;flex-shrink:0;white-space:nowrap}
     /* ── 最近登記列表 ── */
     .recent-list{margin-top:18px}
     .recent-item{display:flex;align-items:center;gap:10px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06);border-radius:10px;padding:10px 14px;margin-bottom:8px;animation:slideIn .3s ease}
@@ -127,7 +129,7 @@ function logWorkflow(tool,actionType,status){
     .wl-hint{font-size:12px;color:#8A95A8;margin-bottom:14px;line-height:1.6}
     .wl-form{display:flex;flex-direction:column;gap:8px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);border-radius:12px;padding:14px;margin-bottom:16px}
     .wl-row{display:flex;gap:8px}
-    .wl-input,.wl-select{flex:1;background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.15);border-radius:8px;padding:9px 10px;font-size:14px;color:#F5F5F5;font-family:inherit;outline:none}
+    .wl-input,.wl-select{flex:1;min-width:0;background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.15);border-radius:8px;padding:9px 10px;font-size:14px;color:#F5F5F5;font-family:inherit;outline:none}
     .wl-input-accent{border-color:rgba(129,140,248,.6)}
     .wl-input-accent:focus{border-color:#818CF8}
     .wl-input.plate{text-transform:uppercase;font-weight:800;letter-spacing:1px}
