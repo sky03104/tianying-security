@@ -205,20 +205,59 @@ function ok(name, c) { if (c) pass++; else { fail++; console.log('FAIL', name); 
   const items = [{ name: '甲', shiftType: 'early', days: [{ day: 1, code: 'A' }] }, { name: '乙', shiftType: 'early', days: [{ day: 2, code: 'A' }] }];
   const r = c.notifyScheduleChangeBulkAction_(ev({ shiftType: 'early', count: 2, items }));
   ok('大量：個人各一則、不重複推全員', r.appPushed === 2 && t.sentToFcm.length === 2);
-  ok('大量：預設 LINE 群組照發', t.groupCalls.length === 1 && !r.lineSkipped);
-  t.settings.pushSkipGroupLine = '1'; t.groupCalls.length = 0;
-  const r2 = c.notifyScheduleChangeBulkAction_(ev({ shiftType: 'early', count: 2, items }));
-  ok('大量：pushSkipGroupLine=1 且有手機收到 → 省略 LINE', r2.lineSkipped === true && t.groupCalls.length === 0);
+  ok('大量：預設不發 LINE 群組（已停用）', t.groupCalls.length === 0 && r.lineSkipped === true);
+  t.settings.scheduleGroupLine = '1';
+  c.notifyScheduleChangeBulkAction_(ev({ shiftType: 'early', count: 2, items }));
+  ok('大量：scheduleGroupLine=1 才恢復 LINE 群組', t.groupCalls.length === 1);
+  t.settings.scheduleGroupLine = ''; t.groupCalls.length = 0; t.sentToFcm.length = 0;
   const r3 = c.notifyScheduleChangeBulkAction_(ev({ shiftType: 'early', count: 9 }));   // 舊版沒帶明細 → 推全員
   ok('大量：沒明細 → 推全員一則給所有裝置', r3.appPushed === 2);
-  t.sentToFcm.length = 0; t.settings.pushSkipGroupLine = '';
+  t.sentToFcm.length = 0;
   const r4 = c.monthScheduleReleasedAction_(ev({ shiftType: 'early', ym: '2026-12' }));
-  ok('班表發佈：全員推播＋LINE 群組照發', r4.appPushed === 2 && t.groupCalls.length === 1);
-  t.settings.pushSkipGroupLine = '1'; t.groupCalls.length = 0;
-  ok('班表發佈：可省略 LINE', c.monthScheduleReleasedAction_(ev({ shiftType: 'early', ym: '2026-12' })).lineSkipped === true && t.groupCalls.length === 0);
-  const t3 = build(); t3.settings.pushSkipGroupLine = '1';
-  t3.ctx.monthScheduleReleasedAction_(ev({ shiftType: 'early', ym: '2026-12' }));
-  ok('沒人收到手機通知時，即使設了省略也照發 LINE（不漏人）', t3.groupCalls.length === 1);
+  ok('班表發佈：全員推播、LINE 群組預設停用', r4.appPushed === 2 && t.groupCalls.length === 0 && r4.lineSkipped === true);
+  t.settings.scheduleGroupLine = '1';
+  c.monthScheduleReleasedAction_(ev({ shiftType: 'early', ym: '2026-12' }));
+  ok('班表發佈：scheduleGroupLine=1 恢復群組', t.groupCalls.length === 1);
+}
+// ── 請假／事故／表揚：手機推播優先、沒收到退回 LINE ──
+{
+  const mk = (withKey) => {
+    const t = build(), c = t.ctx; if (withKey) t.props.FCM_SERVICE_ACCOUNT = SA;
+    t.flexCalls = [];
+    c.pushLineFlex_ = (u) => { t.flexCalls.push(u); return 200; };
+    c.getShiftLeaveSupervisors_ = () => [{ empId: '101' }, { empId: '102' }];
+    c.buildLeaveApprovalFlex_ = () => ({}); c.buildLeaveResultFlex_ = () => ({});
+    c.buildNotifyCardFlex_ = () => ({});
+    c.getExecutivesAndAdmins_ = () => [{ empId: '101' }, { empId: '102' }];
+    return t;
+  };
+  // 請假送出：101 有手機、102 沒有
+  let t = mk(true); t.ctx.registerPush(ev({ token: 'tkA', fcmToken: TK(1) }));
+  t.ctx.notifyLeaveSubmitted_({ name: '丙', shift: '早班', type: '特休', startDate: '2026-12-20', days: 1 });
+  ok('請假送出：有手機的主管不發 LINE、沒手機的退回 LINE', t.flexCalls.join() === 'U102' && t.sentToFcm.length === 1);
+  ok('請假送出：站內通知仍各寫一筆', t.notices.filter(n => n.type === 'leaveNew').length === 2);
+  t = mk(false);
+  t.ctx.notifyLeaveSubmitted_({ name: '丙', shift: '早班', type: '特休', startDate: '2026-12-20', days: 1 });
+  ok('請假送出：沒設金鑰＝兩人都發 LINE（舊行為）', t.flexCalls.join() === 'U101,U102');
+  // 審核結果
+  t = mk(true); t.ctx.registerPush(ev({ token: 'tkA', fcmToken: TK(1) }));
+  t.ctx.notifyLeaveResult_({ empId: '101', type: '特休', startDate: '2026-12-20' }, 'approved');
+  ok('請假結果：申請人有手機 → 不發 LINE', t.flexCalls.length === 0 && t.sentToFcm.length === 1);
+  t.ctx.notifyLeaveResult_({ empId: '102', type: '特休', startDate: '2026-12-20' }, 'rejected');
+  ok('請假結果：申請人沒手機 → 退回 LINE', t.flexCalls.join() === 'U102');
+  // 事故報告
+  t = mk(true); t.ctx.registerPush(ev({ token: 'tkB', fcmToken: TK(2) }));
+  const r1 = t.ctx.notifyNewReportAction_(ev({ location: 'B1', category: '竊盜', date: '12/13', time: '10:00', name: '秘密姓名', empId: '103' }));
+  ok('事故報告：有手機的不發 LINE、其餘退回', r1.appPushed === 1 && r1.pushed === 1 && t.flexCalls.join() === 'U101');
+  ok('事故報告：推播內容不含回報人姓名', !JSON.stringify(t.sentToFcm).includes('秘密姓名') && !JSON.stringify(t.notices).includes('秘密姓名'));
+  t = mk(false);
+  const r2 = t.ctx.notifyNewReportAction_(ev({ location: 'B1', category: '竊盜' }));
+  ok('事故報告：沒金鑰＝全部 LINE', r2.pushed === 2 && r2.appPushed === 0);
+  // 表揚／反應
+  t = mk(true); t.ctx.registerPush(ev({ token: 'tkA', fcmToken: TK(1) })); t.ctx.registerPush(ev({ token: 'tkB', fcmToken: TK(2) }));
+  const r3 = t.ctx.notifyNewFeedbackAction_(ev({ type: 'report', target: '被檢舉者甲甲', category: '態度', date: '12/13' }));
+  ok('反應：兩位主管都收到手機通知、不發 LINE', r3.appPushed === 2 && r3.pushed === 0 && t.flexCalls.length === 0);
+  ok('反應：推播不含對象姓名', !JSON.stringify(t.sentToFcm).includes('被檢舉者甲甲') && !JSON.stringify(t.notices).includes('被檢舉者甲甲'));
 }
 // ── 路由 ──
 ok('doPost 路由有三個新 action', ['registerPush', 'unregisterPush', 'sendTestPush'].every(a => src.includes("action === '" + a + "'")));

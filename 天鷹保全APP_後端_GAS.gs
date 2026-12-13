@@ -688,7 +688,12 @@ function updateLeaveRequest(e) {
         sh.getRange(r + 1, 10).setValue(reason);
 
         try {
-          var lineUserId = getLineUserIdByEmpId_(String(data[r][1]));
+          // 2026-12-13：手機推播優先（同時補一筆站內通知），有收到就不發 LINE
+          var editRows = [{ empId: String(data[r][1]), type: 'leaveResult', title: '請假申請已被管理員修改',
+            body: type + '　' + dates.join('、') + (reason ? '\n原因：' + reason : '') }];
+          addNotices_(editRows);
+          var editPushed = pushNoticeRows_(editRows).delivered[String(data[r][1])];
+          var lineUserId = editPushed ? '' : getLineUserIdByEmpId_(String(data[r][1]));
           if (lineUserId) {
             pushLineMessage_(lineUserId,
               '📋 您的請假申請已被管理員修改\n假別：' + type +
@@ -2294,15 +2299,19 @@ function notifyLeaveSubmitted_(d) {
     if (supervisors.length === 0) return;
 
     // 站內通知（2026-10-09）：審核主管每人一筆，點進去直接開請假審核；沒綁 LINE 也收得到
-    addNotices_(supervisors.map(function (sv) {
+    var noticeRows = supervisors.map(function (sv) {
       return { empId: sv.empId, type: 'leaveNew', title: '請假待審核：' + (d.name || '') + (d.shift ? '（' + d.shift + '）' : ''),
         body: leaveNoticeBody_(d) };
-    }));
+    });
+    addNotices_(noticeRows);
+    // 2026-12-13：手機推播優先；有手機收到的主管不再發 LINE，沒收到才退回 LINE（審核按鈕在 LINE 卡片上，所以沒開手機通知的人照舊收）
+    var appPush = pushNoticeRows_(noticeRows);
 
     var flex = buildLeaveApprovalFlex_(d);
     var altText = '📋 ' + d.name + ' 送出' + (d.type || '請假') + '申請，請審核';
 
     for (var i = 0; i < supervisors.length; i++) {
+      if (appPush.delivered[supervisors[i].empId]) continue;
       var lineUserId = getLineUserIdByEmpId_(supervisors[i].empId);
       if (lineUserId) pushLineFlex_(lineUserId, altText, flex);
     }
@@ -2322,8 +2331,11 @@ function leaveNoticeBody_(d) {
 function notifyLeaveResult_(leaveInfo, decision) {
   try {
     // 站內通知（2026-10-09）：申請人一定收得到審核結果，沒綁 LINE 也一樣
-    addNotices_([{ empId: leaveInfo.empId, type: 'leaveResult',
-      title: '請假' + (decision === 'approved' ? '已核准 ✅' : '已駁回 ❌'), body: leaveNoticeBody_(leaveInfo) }]);
+    var resultRows = [{ empId: leaveInfo.empId, type: 'leaveResult',
+      title: '請假' + (decision === 'approved' ? '已核准 ✅' : '已駁回 ❌'), body: leaveNoticeBody_(leaveInfo) }];
+    addNotices_(resultRows);
+    // 2026-12-13：手機推播優先，有收到就不發 LINE
+    if (pushNoticeRows_(resultRows).delivered[String(leaveInfo.empId)]) return;
     var lineUserId = getLineUserIdByEmpId_(leaveInfo.empId);
     if (!lineUserId) return;
 
@@ -3302,12 +3314,20 @@ function notifyNewReportAction_(e) {
     ];
     var flex = buildNotifyCardFlex_('🚨 新事故報告', '#F87171', rows, '📋 查看詳情',
       'https://sky03104.github.io/tianying-security/tool_report.html?mode=admin');
-    var sent = 0;
+    // 2026-12-13：手機推播優先。鎖定畫面也看得到通知，所以不放回報人姓名，只放地點／類別／時間
+    var rptRows = execs.map(function (x) {
+      return { empId: x.empId, type: 'report', title: '🚨 新事故報告：' + (d.location || '未填寫'),
+        body: '類別：' + (d.category || '未分類') + '\n時間：' + (d.date || '') + ' ' + (d.time || '') + '\n請至「事故報告」查看詳情' };
+    });
+    addNotices_(rptRows);
+    var appPush = pushNoticeRows_(rptRows);
+    var sent = 0, appPushed = 0;
     for (var i = 0; i < execs.length; i++) {
+      if (appPush.delivered[execs[i].empId]) { appPushed++; continue; }
       var lineUserId = getLineUserIdByEmpId_(execs[i].empId);
       if (lineUserId) { pushLineFlex_(lineUserId, '🚨 新事故報告：' + (d.location || ''), flex); sent++; }
     }
-    return jsonRes({status:'ok', pushed:sent});
+    return jsonRes({status:'ok', pushed:sent, appPushed:appPushed});
   } catch (err) {
     return jsonRes({status:'err', msg:err.toString()});
   }
@@ -3328,12 +3348,20 @@ function notifyNewFeedbackAction_(e) {
     ];
     var flex = buildNotifyCardFlex_(headerText, headerColor, rows, '📋 查看詳情',
       'https://sky03104.github.io/tianying-security/tool_feedback.html?mode=admin');
-    var sent = 0;
+    // 2026-12-13：手機推播優先。匿名檢舉的對象姓名不放在通知上（鎖定畫面別人看得到），只放分類，點進 APP 才看詳情
+    var fbRows = execs.map(function (x) {
+      return { empId: x.empId, type: 'feedback', title: headerText,
+        body: '分類：' + (d.category || '未分類') + '\n請至「表揚／反應」查看詳情' };
+    });
+    addNotices_(fbRows);
+    var appPush = pushNoticeRows_(fbRows);
+    var sent = 0, appPushed = 0;
     for (var i = 0; i < execs.length; i++) {
+      if (appPush.delivered[execs[i].empId]) { appPushed++; continue; }
       var lineUserId = getLineUserIdByEmpId_(execs[i].empId);
       if (lineUserId) { pushLineFlex_(lineUserId, headerText + '：' + (d.target || ''), flex); sent++; }
     }
-    return jsonRes({status:'ok', pushed:sent});
+    return jsonRes({status:'ok', pushed:sent, appPushed:appPushed});
   } catch (err) {
     return jsonRes({status:'err', msg:err.toString()});
   }
@@ -3417,13 +3445,14 @@ function notifyScheduleChangeBulkAction_(e) {
     addNotices_(noticeRows);
 
     // 2026-12-13：手機推播（逐人、各自有收到自己哪幾天改了）。
-    // LINE 群組那則預設照發（沒開手機通知的人靠它）；系統設定填 pushSkipGroupLine=1，且有手機收到時才省略
+    // LINE 群組那則已停用（咖哩決定：一則扣「群組人數」則額度太貴；沒開手機通知的人看 🔔站內通知）。
+    // 要恢復：系統設定新增 scheduleGroupLine｜1
     // 有逐人明細就只推個人那幾則（有異動的人才收到，且不會再多收一則全員通知）；
     // 舊版班表管理沒帶明細時，才退回推全員那一則
     var personalRows = noticeRows.filter(function (r) { return r.empId !== 'ALL'; });
     var appPush = pushNoticeRows_(personalRows.length ? personalRows : [
       { empId: 'ALL', title: (cfg ? cfg.label : '') + '班表大幅更新', body: '本次共 ' + count + ' 人異動，請查看最新班表。' }]);
-    if (appPush.sent > 0 && readSettingStr_('pushSkipGroupLine', '') === '1') {
+    if (readSettingStr_('scheduleGroupLine', '') !== '1') {
       return jsonRes({status:'ok', shiftType: shiftType, count: count, appPushed: appPush.sent, lineSkipped: true});
     }
 
@@ -3451,9 +3480,9 @@ function monthScheduleReleasedAction_(e) {
     var msg = '📅 ' + ym + ' 班表已發佈，輸入「本月班表」即可查詢完整內容。';
     var releaseRow = { empId: 'ALL', type: 'monthRelease', title: ym + ' ' + cfg.label + '班表已發佈', body: '請至班表管理查看完整月班表。' };
     addNotices_([releaseRow]);
-    // 2026-12-13：手機推播給所有已開啟的人；LINE 群組那則預設照發，pushSkipGroupLine=1 且有手機收到才省略
+    // 2026-12-13：手機推播給所有已開啟的人；LINE 群組那則已停用（要恢復：系統設定 scheduleGroupLine｜1）
     var appPush = pushNoticeRows_([releaseRow]);
-    if (appPush.sent > 0 && readSettingStr_('pushSkipGroupLine', '') === '1') {
+    if (readSettingStr_('scheduleGroupLine', '') !== '1') {
       return jsonRes({status:'ok', shiftType: shiftType, ym: ym, appPushed: appPush.sent, lineSkipped: true});
     }
 

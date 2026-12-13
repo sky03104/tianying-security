@@ -141,7 +141,7 @@ const REPORT_GAS_URL      = 'https://script.google.com/macros/s/AKfycbwHXlwTMmJy
 // 任何工具（index.html或任一tool_*.html）的前端有改動 → 整數+1；
 // 任何工具的後端（內嵌GAS_CODE或獨立.gs檔）有改動 → 小數+1。
 // 純視覺標示，方便比對現場看到的是不是最新版本，改完任何工具記得同步更新這裡。
-const APP_VERSION = '94.54';
+const APP_VERSION = '95.55';
 
 /* ── 每人每月請假天數上限（2026-10-02 新增）──
    全部假別合計；待審核＋已核准都算、已拒絕不算；同一天重複申請只算一次。
@@ -3960,7 +3960,10 @@ function App() {
         scheduleBulk: { toolNum: 1, toolId: 'schedule', label: '查看我的班表', myCal: true },
         monthRelease: { toolNum: 1, toolId: 'schedule', label: '查看我的班表', myCal: true },
         leaveNew:     { toolNum: 99, leave: true, label: '前往審核' },
-        leaveResult:  { toolNum: 99, leave: true, label: '查看我的請假' }
+        leaveResult:  { toolNum: 99, leave: true, label: '查看我的請假' },
+        /* 2026-12-13：事故報告／表揚反應通知（只寄給管理員、公司主管），開主管審閱頁 */
+        report:       { toolNum: 4,  url: 'tool_report.html?mode=admin', label: '查看事故報告' },
+        feedback:     { toolNum: 13, url: 'tool_feedback.html?mode=admin', label: '查看表揚／反應' }
     };
     const noticeLink = (n) => {
         const L = NOTICE_LINKS[n && n.type];
@@ -3971,6 +3974,10 @@ function App() {
         if (!L) return;
         if (L.myCal && currentUser && ScheduleApp.calBus) ScheduleApp.calBus.pendingName = { name: currentUser.name, at: Date.now() };
         setShowNotices(false);
+        if (L.url) {
+            leaveTo(L.url + '&empId=' + encodeURIComponent((currentUser && currentUser.empId) || ''));
+            return;
+        }
         if (L.leave) {
             /* 請假申請不是 iframe 工具，是主程式裡的面板；開法跟從工具選單點「請假申請」一樣 */
             setShowLeave(true);
