@@ -909,6 +909,43 @@ function 設定每月月報觸發器() {
   console.log('已設定：每月 1 號 07:00 寄上個月洽公證月報（收件人：指令碼屬性 ' + MONTHLY_MAIL_PROP_ + '）');
 }
 
+// ====== 逾期未還通知（2026-12-13）======
+// 每小時檢查：已借出滿 OVERDUE_HOURS 小時的證，第一次發現時請主 App 發通知（站內＋手機）給組長以上。
+// 已通知過的 id 記在指令碼屬性 OVERDUE_NOTIFIED（只留還在逾期的），同一張不會重複通知。
+// 需要指令碼屬性 PATROL_SECRET（跟主 App GAS 設同一個值）；沒設就只記 log 不通知。
+function 通知逾期未還() {
+  var secret = PropertiesService.getScriptProperties().getProperty('PATROL_SECRET');
+  if (!secret) { console.log('未設定 PATROL_SECRET，略過逾期通知'); return; }
+  var nowMs = Date.now();
+  var overdue = readRecords_().rows.filter(function (r) { return isOverdue_(r, nowMs); });
+  var props = PropertiesService.getScriptProperties();
+  var seen = {};
+  try { seen = JSON.parse(props.getProperty('OVERDUE_NOTIFIED') || '{}'); } catch (e) { seen = {}; }
+  var fresh = overdue.filter(function (r) { return !seen[String(r.id)]; });
+  if (!fresh.length) { console.log('沒有新的逾期未還'); return; }
+  var body = fresh.map(function (r) { return r.no + ' 號　' + r.shop + '　' + r.name; }).join('\n') + '\n請至「洽公證管理」確認';
+  var resp = UrlFetchApp.fetch(MAIN_APP_GAS_URL_, {
+    method: 'post', muteHttpExceptions: true,
+    payload: { action: 'addPatrolNotices', data: JSON.stringify({ secret: secret, type: 'visitorOverdue',
+      title: '🪪 洽公證逾期未還 ' + fresh.length + ' 張', body: body }) }
+  });
+  var ok = false;
+  try { ok = JSON.parse(resp.getContentText()).status === 'ok'; } catch (e2) { ok = false; }
+  if (!ok) { console.error('逾期通知送出失敗：' + String(resp.getContentText()).slice(0, 200)); return; }
+  var next = {};
+  overdue.forEach(function (r) { next[String(r.id)] = 1; });   // 已還的自動從清單消失
+  props.setProperty('OVERDUE_NOTIFIED', JSON.stringify(next));
+  console.log('已通知逾期未還 ' + fresh.length + ' 張');
+}
+/** 只需執行一次：每小時檢查洽公證逾期未還 */
+function 設定逾期通知觸發器() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === '通知逾期未還') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('通知逾期未還').timeBased().everyHours(1).create();
+  console.log('已設定：每小時檢查洽公證逾期未還（通知組長以上）');
+}
+
 // ====== 部署後手動執行 ======
 function forceAuth() {
   SpreadsheetApp.openById(SPREADSHEET_ID);

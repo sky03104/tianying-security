@@ -1312,6 +1312,19 @@ function getAnnouncements() {
   }
 }
 
+// 新增公告 → 手機推播給全員（2026-12-13 咖哩決定公告全推）。
+// 防誤推：舊清單是空的（首次或被清空）不推；一次最多推 3 則；只看「舊清單沒有的 id」，編輯舊公告不會再推。
+function pushNewAnnouncements_(list, oldIds, titlePrefix) {
+  if (!Object.keys(oldIds).length) return;
+  var fresh = list.filter(function (a) { return a.id != null && a.id !== '' && !oldIds[String(a.id)]; }).slice(0, 3);
+  var rows = fresh.map(function (a) {
+    var txt = String(a.content || '').replace(/\s+/g, ' ').trim();
+    return { empId: 'ALL', title: (titlePrefix || '📢 新公告：') + String(a.title || '').slice(0, 40),
+      body: (txt.length > 80 ? txt.slice(0, 80) + '…' : txt) || '請打開 APP 查看' };
+  });
+  if (rows.length) pushNoticeRows_(rows);
+}
+
 // 整份覆寫公告（最後寫入為準）。新圖(base64)上傳 Drive 換連結，舊圖(連結)沿用。回傳含連結的完整清單。
 function saveAnnouncements(e) {
   var lock = LockService.getScriptLock();
@@ -1365,8 +1378,14 @@ function saveAnnouncements(e) {
 
     var sh = getAnnSheet_();
     var last = sh.getLastRow();
+    // 2026-12-13：覆寫前先記下舊公告 id，之後找出「這次新增」的公告推手機通知
+    var oldIds = {};
+    if (last >= 2) {
+      sh.getRange(2, 1, last - 1, 1).getValues().forEach(function (x) { if (x[0] !== '') oldIds[String(x[0])] = true; });
+    }
     if (last >= 2) sh.getRange(2, 1, last - 1, 8).clearContent(); // 清舊資料（保留表頭）
     if (sheetRows.length) sh.getRange(2, 1, sheetRows.length, 8).setValues(sheetRows);
+    try { pushNewAnnouncements_(out, oldIds); } catch (ePush) { console.error('公告推播失敗：' + ePush); }
 
     return jsonRes({status:'ok', rows:out, count:out.length});
   } catch (err) {
@@ -1482,8 +1501,14 @@ function saveDirectives(e) {
 
     var sh = getDirectiveSheet_();
     var last = sh.getLastRow();
+    // 2026-12-13：覆寫前記下舊宣導 id，之後找出「這次新增」的推手機通知
+    var oldDirIds = {};
+    if (last >= 2) {
+      sh.getRange(2, 1, last - 1, 1).getValues().forEach(function (x) { if (x[0] !== '') oldDirIds[String(x[0])] = true; });
+    }
     if (last >= 2) sh.getRange(2, 1, last - 1, 8).clearContent();
     if (sheetRows.length) sh.getRange(2, 1, sheetRows.length, 8).setValues(sheetRows);
+    try { pushNewAnnouncements_(out, oldDirIds, '📣 新宣導事項：'); } catch (ePush) { console.error('宣導推播失敗：' + ePush); }
 
     return jsonRes({status:'ok', rows:out, count:out.length});
   } catch (err) {
@@ -3214,6 +3239,8 @@ function addPatrolNoticesAction_(e) {
     var title = String(d.title || '').slice(0, 100);
     var body = String(d.body || '').slice(0, 1000);
     if (!title) return jsonRes({status:'err', msg:'缺少標題'});
+    // 2026-12-13：呼叫端只能指定白名單內的類型（巡檢／洽公證逾期未還），收件人仍由這裡依角色決定
+    var noticeType = (d.type === 'visitorOverdue') ? 'visitorOverdue' : 'patrol';
     var sh = getUserDbSheet_();
     var data = sh.getDataRange().getValues();
     var rows = [];
@@ -3224,11 +3251,13 @@ function addPatrolNoticesAction_(e) {
       var status = String(data[r][5] || 'active');
       if (status !== 'active') continue;
       if (role === 'captain' || role === 'vicecaptain' || role === 'leader') {
-        rows.push({ empId: empId, type: 'patrol', title: title, body: body });
+        rows.push({ empId: empId, type: noticeType, title: title, body: body });
       }
     }
     var n = addNotices_(rows);
-    return jsonRes({status:'ok', count: n});
+    // 2026-12-13：同時跳手機推播（失敗不影響站內通知）
+    var appPush = pushNoticeRows_(rows);
+    return jsonRes({status:'ok', count: n, appPushed: appPush.sent});
   } catch (err) {
     return jsonRes({status:'err', msg: err.toString()});
   }
@@ -4720,6 +4749,45 @@ function pushTomorrowPostScheduled_() {
   } catch (err) {
     console.error('pushTomorrowPostScheduled_ 失敗：' + err.toString());
   }
+}
+
+// ════════════════════════════════════════════════════════════
+// 【每晚明日哨點手機提醒】（2026-12-13）
+// 每人一則「明天你在哪個哨點」，只走手機推播（不扣 LINE 額度）。21:00 與 22:00 各排一次，
+// 當天推過就不再推（指令碼屬性 MYPOST_PUSH_DATE）；明日哨表日期不是明天就不推（不拿舊的充數）。
+// ════════════════════════════════════════════════════════════
+function pushMyTomorrowPostScheduled_() {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var todayStr = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd');
+    if (props.getProperty('MYPOST_PUSH_DATE') === todayStr) { Logger.log('今天已推過明日哨點提醒，略過'); return; }
+    var parsed = parsePostSheet_();
+    if (parsed.error) { console.error('明日哨點提醒：' + parsed.error); return; }
+    var dm = checkDateMatch_(parsed.dateInfo, 1);
+    if (!dm.match) { Logger.log('明日哨表日期(' + parsed.dateInfo.label + ') ≠ 明天，略過（22:00 會再試一次）'); return; }
+    var rows = [];
+    for (var empId in parsed.hit) {
+      var h = parsed.hit[empId];
+      if (!h.posts || !h.posts.length) continue;
+      rows.push({ empId: String(empId), title: '📍 明日哨點 ' + (parsed.dateInfo.label || ''),
+        body: h.posts.map(function (p) { return p.loc + '　' + p.time; }).join('\n') });
+    }
+    var r = pushNoticeRows_(rows);
+    if (r.configured) props.setProperty('MYPOST_PUSH_DATE', todayStr);
+    Logger.log('明日哨點提醒：' + rows.length + ' 人有排班，手機收到 ' + Object.keys(r.delivered).length + ' 人');
+  } catch (err) {
+    console.error('pushMyTomorrowPostScheduled_ 失敗：' + err.toString());
+  }
+}
+
+/** 只需執行一次：每天 21:00 與 22:00 各排一次明日哨點手機提醒 */
+function 設定明日哨點手機提醒觸發器() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'pushMyTomorrowPostScheduled_') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('pushMyTomorrowPostScheduled_').timeBased().everyDays(1).atHour(21).create();
+  ScriptApp.newTrigger('pushMyTomorrowPostScheduled_').timeBased().everyDays(1).atHour(22).create();
+  Logger.log('已設定：每天 21:00／22:00 推播「明日哨點」給當天有排班的人');
 }
 
 // 2026-10-02：21:00 推播停用，這支改成只刪除觸發器
