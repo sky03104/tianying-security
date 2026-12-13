@@ -1314,13 +1314,13 @@ function getAnnouncements() {
 
 // 新增公告 → 手機推播給全員（2026-12-13 咖哩決定公告全推）。
 // 防誤推：舊清單是空的（首次或被清空）不推；一次最多推 3 則；只看「舊清單沒有的 id」，編輯舊公告不會再推。
-function pushNewAnnouncements_(list, oldIds) {
+function pushNewAnnouncements_(list, oldIds, titlePrefix) {
   if (!Object.keys(oldIds).length) return;
   var fresh = list.filter(function (a) { return a.id != null && a.id !== '' && !oldIds[String(a.id)]; }).slice(0, 3);
   var rows = fresh.map(function (a) {
     var txt = String(a.content || '').replace(/\s+/g, ' ').trim();
-    return { empId: 'ALL', title: '📢 新公告：' + String(a.title || '').slice(0, 40),
-      body: (txt.length > 80 ? txt.slice(0, 80) + '…' : txt) || '請打開 APP 查看公告' };
+    return { empId: 'ALL', title: (titlePrefix || '📢 新公告：') + String(a.title || '').slice(0, 40),
+      body: (txt.length > 80 ? txt.slice(0, 80) + '…' : txt) || '請打開 APP 查看' };
   });
   if (rows.length) pushNoticeRows_(rows);
 }
@@ -1501,8 +1501,14 @@ function saveDirectives(e) {
 
     var sh = getDirectiveSheet_();
     var last = sh.getLastRow();
+    // 2026-12-13：覆寫前記下舊宣導 id，之後找出「這次新增」的推手機通知
+    var oldDirIds = {};
+    if (last >= 2) {
+      sh.getRange(2, 1, last - 1, 1).getValues().forEach(function (x) { if (x[0] !== '') oldDirIds[String(x[0])] = true; });
+    }
     if (last >= 2) sh.getRange(2, 1, last - 1, 8).clearContent();
     if (sheetRows.length) sh.getRange(2, 1, sheetRows.length, 8).setValues(sheetRows);
+    try { pushNewAnnouncements_(out, oldDirIds, '📣 新宣導事項：'); } catch (ePush) { console.error('宣導推播失敗：' + ePush); }
 
     return jsonRes({status:'ok', rows:out, count:out.length});
   } catch (err) {

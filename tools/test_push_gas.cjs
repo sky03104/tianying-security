@@ -290,6 +290,9 @@ function ok(name, c) { if (c) pass++; else { fail++; console.log('FAIL', name); 
   ok('公告：舊清單空（首次）不推', t.sentToFcm.length === 0);
   t.ctx.pushNewAnnouncements_([1,2,3,4,5].map(i => ({ id: 10 + i, title: 'n' + i, content: 'c' })), { '1': true });
   ok('公告：一次最多 3 則', t.sentToFcm.length === 9);
+  t.sentToFcm.length = 0;
+  t.ctx.pushNewAnnouncements_([{ id: 9, title: '服裝', content: 'c' }], { '1': true }, '📣 新宣導事項：');
+  ok('宣導：標題用宣導前綴、推全員', t.sentToFcm.length === 3 && t.sentToFcm[0].m.notification.title.startsWith('📣 新宣導事項：'));
   // 明日哨點提醒
   t = mk();
   t.ctx.parsePostSheet_ = () => ({ dateInfo: { label: '12/14' }, hit: { '101': { name: '甲', posts: [{ loc: 'A哨', time: '0800-2000' }, { loc: 'B哨', time: '2000-0800' }] }, '102': { name: '乙', posts: [] }, '999': { name: '無手機', posts: [{ loc: 'C', time: '1' }] } } });
