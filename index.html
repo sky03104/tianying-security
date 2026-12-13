@@ -141,7 +141,7 @@ const REPORT_GAS_URL      = 'https://script.google.com/macros/s/AKfycbwHXlwTMmJy
 // 任何工具（index.html或任一tool_*.html）的前端有改動 → 整數+1；
 // 任何工具的後端（內嵌GAS_CODE或獨立.gs檔）有改動 → 小數+1。
 // 純視覺標示，方便比對現場看到的是不是最新版本，改完任何工具記得同步更新這裡。
-const APP_VERSION = '95.56';
+const APP_VERSION = '96.56';
 
 /* ── 每人每月請假天數上限（2026-10-02 新增）──
    全部假別合計；待審核＋已核准都算、已拒絕不算；同一天重複申請只算一次。
@@ -2921,6 +2921,10 @@ function App() {
     /* 2026-10-09 站內通知（班表異動等）：跟公告共用右上角📢紅點，打開公佈欄最上方顯示「我的通知」 */
     const [notices, setNotices] = useState([]);
     const [noticeReadId, setNoticeReadId] = useState(0);
+    /* 2026-12-13：頂欄📢改成下拉清單，公告＋宣導事項混排（最新在最上），紅點＝兩者未讀合計；點哪一列就開對應的畫面 */
+    const [showNews, setShowNews] = useState(false);
+    const [dirReadId, setDirReadId] = useState(0);
+    const [newsSnap, setNewsSnap] = useState({ ann: 0, dir: 0 });
     const [showNotices, setShowNotices] = useState(false); /* 2026-10-09：通知獨立成頂欄🔔下拉面板，不放公佈欄 */
     const [annReadId, setAnnReadId] = useState(0); // 已讀到的最大公告ID（依工號記錄，用於算未讀數）
     const [announcements, setAnnouncements] = useState(() => {
@@ -3089,7 +3093,7 @@ function App() {
     useEffect(() => {
         if (tab === 'home') loadDirectivesCloud();
     }, [tab]);
-    const openDirectives = () => { setShowDirectives(true); loadDirectivesCloud(); try { if (typeof logWorkflow === 'function') logWorkflow('directive', 'open', '使用中'); } catch (e) {} };
+    const openDirectives = () => { setShowDirectives(true); markDirRead(); loadDirectivesCloud(); try { if (typeof logWorkflow === 'function') logWorkflow('directive', 'open', '使用中'); } catch (e) {} };
     // 公告雲端讀取：自「公告欄」分頁拉最新（含圖片 Drive 連結），成功則更新並快取本機
     const loadAnnouncementsCloud = async () => {
         if (!ACCOUNT_GAS_URL) return;
@@ -3162,6 +3166,38 @@ function App() {
             setAnnReadId(isNaN(v) ? 0 : v);
         } catch (e) { setAnnReadId(0); }
     }, [currentUser === null || currentUser === void 0 ? void 0 : currentUser.empId]);
+    // 宣導事項已讀位置（依工號）。第一次沒有紀錄時，以目前最新那筆當基準，避免上線當下整批變未讀
+    useEffect(() => {
+        if (!currentUser) { setDirReadId(0); return; }
+        try {
+            const key = 'tianying_dir_read_' + currentUser.empId;
+            const raw = localStorage.getItem(key);
+            if (raw !== null) { const v = parseInt(raw, 10); setDirReadId(isNaN(v) ? 0 : v); return; }
+            if (directives.length) {
+                const maxD = directives.reduce((m, d) => Math.max(m, Number(d.id) || 0), 0);
+                localStorage.setItem(key, String(maxD)); setDirReadId(maxD);
+            }
+        } catch (e) { setDirReadId(0); }
+    }, [currentUser === null || currentUser === void 0 ? void 0 : currentUser.empId, directives.length > 0]);
+    const markDirRead = () => {
+        const maxD = directives.reduce((m, d) => Math.max(m, Number(d.id) || 0), 0);
+        if (maxD > dirReadId) {
+            setDirReadId(maxD);
+            try { if (currentUser) localStorage.setItem('tianying_dir_read_' + currentUser.empId, String(maxD)); } catch (e) { }
+        }
+    };
+    /* 📢 下拉清單：打開當下記住舊的已讀位置（「新」標籤才不會瞬間消失），並把公告與宣導都標成已讀 */
+    const openNews = () => {
+        setNewsSnap({ ann: annReadId, dir: dirReadId });
+        setShowNews(true);
+        loadAnnouncementsCloud(); loadDirectivesCloud();
+        const maxA = announcements.reduce((m, a) => Math.max(m, Number(a.id) || 0), 0);
+        if (maxA > annReadId) {
+            setAnnReadId(maxA);
+            try { if (currentUser) localStorage.setItem('tianying_ann_read_' + currentUser.empId, String(maxA)); } catch (e) { }
+        }
+        markDirRead();
+    };
     // 開啟公告欄：同時把目前最新公告ID記為「已讀」，右上角未讀數歸零
     /* 開啟🔔通知面板：全部標記已讀（先記住開啟前的已讀位置，開著時新通知的金邊不會瞬間消失） */
     const openNotices = () => {
@@ -3289,7 +3325,13 @@ function App() {
         return null;
     };
     const unreadNoticeCount = notices.filter(n => (Number(n.id) || 0) > noticeReadId).length;
-    const unreadAnnCount = announcements.filter(a => (Number(a.id) || 0) > annReadId).length;
+    const unreadAnnCount = announcements.filter(a => (Number(a.id) || 0) > annReadId).length
+        + directives.filter(d => (Number(d.id) || 0) > dirReadId).length;   // 📢 紅點＝公告＋宣導未讀合計
+    // 📢 清單：公告＋宣導事項混排，日期新的在上，同日 id 大的在上
+    const newsFeed = [].concat(
+        announcements.map(a => ({ kind: 'ann', id: a.id, title: a.title, content: a.content, date: a.date || '', pinned: !!a.pinned })),
+        directives.map(d => ({ kind: 'dir', id: d.id, title: d.title, content: d.content, date: d.date || '', pinned: !!d.pinned }))
+    ).sort((x, y) => String(y.date).localeCompare(String(x.date)) || (Number(y.id) || 0) - (Number(x.id) || 0));
     /* 打開公佈欄當下「哪些通知是新的」要先記住，標記已讀後畫面上的金邊才不會瞬間消失 */
     const [noticeUnreadSnap, setNoticeUnreadSnap] = useState(0);
     // 載入已儲存的權限設定（v6：儲存值為權威，含「移除」的工具不再被預設值蓋回；
@@ -4049,6 +4091,7 @@ function App() {
             for (let i = 0; i < toolDepth; i++) layers.push({ k: 'toolInner', close: backInsideTool });
         }
         if (showPushAsk) layers.push({ k: 'pushAsk', close: pushAskLater });
+        if (showNews) layers.push({ k: 'news', close: () => setShowNews(false) });
         if (showNotices) layers.push({ k: 'notices', close: () => setShowNotices(false) });
         if (changePwModal) layers.push({ k: 'changePw', close: () => setChangePwModal(false) });
         if (lineBindModal) layers.push({ k: 'lineBind', close: () => setLineBindModal(false) });
@@ -4751,7 +4794,7 @@ function App() {
                     React.createElement("div", { className: "topbar-en" }, "TIANYING SECURITY \u00B7 INTERNAL SYSTEM"))),
             React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 8 } },
                 React.createElement("span", { style: { fontSize: 12, color: 'var(--muted)', display: 'none' } }, (_a = ROLES.find(r => r.id === (currentUser === null || currentUser === void 0 ? void 0 : currentUser.role))) === null || _a === void 0 ? void 0 : _a.label),
-                React.createElement("button", { onClick: () => openBulletin(), style: { position: 'relative', background: 'rgba(212,168,0,.12)', border: '1px solid rgba(212,168,0,.25)',
+                React.createElement("button", { onClick: () => openNews(), "aria-label": "公告與宣導事項", style: { position: 'relative', background: 'rgba(212,168,0,.12)', border: '1px solid rgba(212,168,0,.25)',
                         borderRadius: 20, padding: '5px 10px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4,
                         color: 'var(--gold2)', fontSize: 12, fontFamily: "'Microsoft JhengHei',sans-serif" } },
                     React.createElement("span", { className: "ty-horn" + (unreadAnnCount > 0 ? " on" : "") },
@@ -5361,6 +5404,33 @@ function App() {
                 React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 10 } },
                     React.createElement("button", { onClick: pushAskLater, style: { ...pushBtnStyle, flex: 1, background: 'rgba(255,255,255,.06)', border: '1px solid rgba(255,255,255,.14)', color: '#F5F5F5' } }, pushSt === 'need-install' ? "我知道了" : "稍後再說"),
                     React.createElement("button", { onClick: pushAskNever, style: { ...pushBtnStyle, flex: 1, background: 'transparent', border: '1px solid rgba(255,255,255,.1)', color: 'var(--muted)' } }, "不用了"))))),
+        showNews && (React.createElement("div", { onClick: () => setShowNews(false), style: { position: 'fixed', inset: 0, zIndex: 320, background: 'rgba(0,0,0,.55)',
+                display: 'flex', justifyContent: 'flex-end', alignItems: 'flex-start', padding: '64px 12px 12px', boxSizing: 'border-box', fontFamily: "'Microsoft JhengHei',sans-serif" } },
+            React.createElement("div", { role: "dialog", "aria-label": "公告與宣導事項", className: "ty-notice-panel", onClick: e => e.stopPropagation(), style: { width: '100%', maxWidth: 420, maxHeight: '70vh', display: 'flex', flexDirection: 'column',
+                    background: 'rgba(17,19,26,.97)', border: '1px solid rgba(212,168,0,.3)', borderRadius: 14, boxShadow: '0 16px 40px rgba(0,0,0,.6)', overflow: 'hidden' } },
+                React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '12px 12px 10px 16px', borderBottom: '1px solid rgba(255,255,255,.08)', flexShrink: 0 } },
+                    React.createElement("div", { style: { flex: 1, fontSize: 15, fontWeight: 900, color: 'var(--gold2)' } }, "📢 公告與宣導事項"),
+                    React.createElement("button", { onClick: () => setShowNews(false), "aria-label": "關閉", style: { width: 36, height: 36, borderRadius: '50%', border: '1px solid rgba(255,255,255,.14)', background: 'rgba(255,255,255,.06)',
+                            color: '#F5F5F5', fontSize: 15, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' } }, "\u2715")),
+                React.createElement("div", { style: { overflowY: 'auto', padding: 12 } },
+                    newsFeed.length === 0 ? (React.createElement("div", { style: { textAlign: 'center', padding: '36px 0', color: 'var(--muted)', fontSize: 14 } }, "目前沒有公告或宣導事項")) : (
+                    newsFeed.map(it => {
+                        const isDir = it.kind === 'dir';
+                        const isNew = (Number(it.id) || 0) > (isDir ? newsSnap.dir : newsSnap.ann);
+                        return (React.createElement("div", { key: it.kind + '-' + it.id, className: "ty-notice", role: "button",
+                            onClick: () => { setShowNews(false); if (isDir) openDirectives(); else openBulletin(); },
+                            style: { background: 'rgba(255,255,255,.045)', border: '1px solid rgba(255,255,255,.09)', borderLeft: `3px solid ${isNew ? (isDir ? 'var(--indigo2)' : 'var(--gold)') : 'rgba(255,255,255,.09)'}`,
+                                borderRadius: 10, padding: '10px 12px', marginBottom: 8, cursor: 'pointer' } },
+                            React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 } },
+                                React.createElement("span", { style: { fontSize: 11, fontWeight: 800, flexShrink: 0, borderRadius: 6, padding: '1px 6px',
+                                        color: isDir ? 'var(--indigo2)' : 'var(--gold2)', border: `1px solid ${isDir ? 'rgba(99,102,241,.4)' : 'rgba(212,168,0,.4)'}` } }, isDir ? "📣 宣導" : "📢 公告"),
+                                React.createElement("span", { style: { fontSize: 14, fontWeight: 800, color: 'var(--text)', flex: 1, minWidth: 0 } }, (it.pinned ? '📌 ' : '') + it.title),
+                                isNew && React.createElement("span", { style: { fontSize: 10, fontWeight: 800, color: '#0A0C10', background: 'var(--gold)', borderRadius: 6, padding: '1px 6px', flexShrink: 0 } }, "新")),
+                            React.createElement("div", { style: { fontSize: 13, color: 'var(--text2, #D1D5DB)', lineHeight: 1.6, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', whiteSpace: 'pre-line' } }, it.content),
+                            React.createElement("div", { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 } },
+                                React.createElement("span", { style: { fontSize: 11, color: 'var(--muted)' } }, it.date),
+                                React.createElement("span", { style: { fontSize: 12, fontWeight: 700, color: isDir ? 'var(--indigo2)' : 'var(--gold2)' } }, (isDir ? "查看宣導事項" : "查看公佈欄") + " ›"))));
+                    })))))),
         showNotices && (React.createElement("div", { onClick: () => setShowNotices(false), style: { position: 'fixed', inset: 0, zIndex: 320, background: 'rgba(0,0,0,.55)',
                 display: 'flex', justifyContent: 'flex-end', alignItems: 'flex-start', padding: '64px 12px 12px', boxSizing: 'border-box', fontFamily: "'Microsoft JhengHei',sans-serif" } },
             React.createElement("div", { role: "dialog", "aria-label": "我的通知", className: "ty-notice-panel", onClick: e => e.stopPropagation(), style: { width: '100%', maxWidth: 420, maxHeight: '70vh', display: 'flex', flexDirection: 'column',
