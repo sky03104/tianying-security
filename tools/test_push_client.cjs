@@ -25,6 +25,7 @@ const STUB_MESSAGING = `(function(){ firebase.messaging = function(){ return {
         localStorage.setItem('hsh_remember_flag', '1');
         localStorage.setItem('hsh_session_user', JSON.stringify({ empId: 'A1', name: '測試員', role: 'admin', dept: '保全', shift: '早班' }));
         localStorage.setItem('hsh_auth_token', 'TOK-A1');
+        if (!o.ask && !localStorage.getItem('tianying_push_ask_A1')) localStorage.setItem('tianying_push_ask_A1', JSON.stringify({ never: true }));   // 其他情境不要被詢問視窗擋住
       } catch (e) { }
       if (o.notif) {   // 控制 Notification 狀態（無頭瀏覽器預設是 denied）
         const N = function () { }; N.permission = localStorage.getItem('__perm') || o.notif;   // 授權結果要跨重新整理保留（真瀏覽器就是這樣）
@@ -32,7 +33,7 @@ const STUB_MESSAGING = `(function(){ firebase.messaging = function(){ return {
         Object.defineProperty(window, 'Notification', { value: N, configurable: true, writable: true });
       }
       if (o.standalone) { const mm = window.matchMedia.bind(window); window.matchMedia = q => /standalone/.test(q) ? { matches: true, addListener() { }, removeListener() { }, addEventListener() { }, removeEventListener() { } } : mm(q); }
-    }, { notif: opts.notif || 'default', grant: opts.grant, standalone: opts.standalone });
+    }, { notif: opts.notif || 'default', grant: opts.grant, standalone: opts.standalone, ask: opts.ask });
     await ctx.route('**/*', async r => {
       const req = r.request(), u = req.url();
       if (u.startsWith('http://localhost')) {
@@ -145,6 +146,53 @@ const STUB_MESSAGING = `(function(){ firebase.messaging = function(){ return {
       t('F2 登出不清本機旗標（下次登入自動接回）', await p.evaluate(() => localStorage.getItem('tianying_push_on_A1') === '1'));
     } else { t('F0 找得到登出按鈕', false); }
     await ctx.close();
+  }
+  // ── H. 登入後主動詢問 ──
+  {
+    const askBox = p => p.locator('[aria-label="開啟手機通知"][role=dialog]');
+    const { ctx, p, calls } = await mk({ notif: 'default', ask: true });
+    await p.goto(BASE + 'index.html'); await p.waitForSelector('.bottom-nav', { timeout: 15000 });
+    t('H1 登入幾秒後跳出詢問視窗', await until(async () => (await askBox(p).count()) === 1, 6000));
+    t('H2 視窗不超出手機寬度', await p.evaluate(() => { const r = document.querySelector('[aria-label="開啟手機通知"][role=dialog]').getBoundingClientRect(); return r.left >= 0 && r.right <= 393; }));
+    await p.click('[aria-label="開啟手機通知"] button:has-text("稍後再說")');
+    t('H3 稍後再說 → 視窗關閉', await until(async () => (await askBox(p).count()) === 0));
+    await p.reload(); await p.waitForSelector('.bottom-nav'); await sleep(3500);
+    t('H4 3 天內不再問', (await askBox(p).count()) === 0);
+    await p.evaluate(() => { const k = 'tianying_push_ask_A1'; const a = JSON.parse(localStorage.getItem(k)); a.at = Date.now() - 4 * 86400000; localStorage.setItem(k, JSON.stringify(a)); });
+    await p.reload(); await p.waitForSelector('.bottom-nav');
+    t('H5 超過 3 天會再問一次', await until(async () => (await askBox(p).count()) === 1, 6000));
+    await p.click('[aria-label="開啟手機通知"] button:has-text("開啟手機通知")');
+    t('H6 在視窗按開啟 → 註冊成功並關閉視窗', await until(async () => count(calls, 'registerPush') === 1 && (await askBox(p).count()) === 0));
+    await p.reload(); await p.waitForSelector('.bottom-nav'); await sleep(3500);
+    t('H7 已開啟的人不再被問', (await askBox(p).count()) === 0);
+    await ctx.close();
+    // 問滿 3 次就停
+    const c2 = await mk({ notif: 'default', ask: true });
+    await c2.p.addInitScript(() => { try { if (!localStorage.getItem('tianying_push_ask_A1')) localStorage.setItem('tianying_push_ask_A1', JSON.stringify({ count: 3, at: 1 })); } catch (e) { } });
+    await c2.p.goto(BASE + 'index.html'); await c2.p.waitForSelector('.bottom-nav'); await sleep(3500);
+    t('H8 已問滿 3 次 → 不再問', (await askBox(c2.p).count()) === 0);
+    await c2.ctx.close();
+    // 不用了
+    const c3 = await mk({ notif: 'default', ask: true });
+    await c3.p.goto(BASE + 'index.html'); await c3.p.waitForSelector('.bottom-nav');
+    await until(async () => (await askBox(c3.p).count()) === 1, 6000);
+    await c3.p.click('[aria-label="開啟手機通知"] button:has-text("不用了")');
+    await c3.p.reload(); await c3.p.waitForSelector('.bottom-nav'); await sleep(3500);
+    t('H9 按「不用了」→ 之後不再問，🔔面板仍可開啟', (await askBox(c3.p).count()) === 0);
+    await c3.p.click('button[aria-label="我的通知"]'); await c3.p.waitForSelector('.ty-notice-panel');
+    t('H10 🔔面板仍有開啟按鈕', await c3.p.locator('.ty-notice-panel button:has-text("開啟手機通知")').count() === 1);
+    await c3.ctx.close();
+    // 被封鎖／不支援不問
+    const c4 = await mk({ notif: 'denied', ask: true });
+    await c4.p.goto(BASE + 'index.html'); await c4.p.waitForSelector('.bottom-nav'); await sleep(3500);
+    t('H11 已被封鎖 → 不問', (await askBox(c4.p).count()) === 0);
+    await c4.ctx.close();
+    // iPhone 沒加主畫面 → 問一次但是教學內容
+    const IOS = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1';
+    const c5 = await mk({ ua: IOS, notif: 'default', ask: true });
+    await c5.p.goto(BASE + 'index.html'); await c5.p.waitForSelector('.bottom-nav');
+    t('H12 iPhone 未加主畫面 → 跳教學視窗（沒有開啟按鈕）', await until(async () => (await askBox(c5.p).count()) === 1 && (await askBox(c5.p).innerText()).includes('加入主畫面') && (await askBox(c5.p).locator('button:has-text("開啟手機通知")').count()) === 0, 6000));
+    await c5.ctx.close();
   }
   // ── G. 真的 SDK 檔案能載入（不連網路，只驗載入與 firebase.messaging 存在）──
   {

@@ -141,7 +141,7 @@ const REPORT_GAS_URL      = 'https://script.google.com/macros/s/AKfycbwHXlwTMmJy
 // 任何工具（index.html或任一tool_*.html）的前端有改動 → 整數+1；
 // 任何工具的後端（內嵌GAS_CODE或獨立.gs檔）有改動 → 小數+1。
 // 純視覺標示，方便比對現場看到的是不是最新版本，改完任何工具記得同步更新這裡。
-const APP_VERSION = '93.54';
+const APP_VERSION = '94.54';
 
 /* ── 每人每月請假天數上限（2026-10-02 新增）──
    全部假別合計；待審核＋已核准都算、已拒絕不算；同一天重複申請只算一次。
@@ -3231,6 +3231,26 @@ function App() {
         return () => window.removeEventListener('ty-push', onPush);
     }, [currentUser === null || currentUser === void 0 ? void 0 : currentUser.empId]);
     useEffect(() => { if (showNotices && window.tyPush) setPushSt(window.tyPush.state()); }, [showNotices]);
+    /* ── 登入後主動詢問一次「要不要開手機通知」（2026-12-13）──
+       手機規定一定要本人在自己手機上按「允許」，系統無法代為開啟，所以改成登入後跳出一個大按鈕的詢問視窗，按一下就開好。
+       「稍後再說」→ 3 天後再問，最多問 3 次；按過「不用了」或已經開啟／被封鎖／不支援就不再問（之後仍可從🔔面板開）。
+       iPhone 還沒加入主畫面時也問一次，內容是教他怎麼加。 */
+    const [showPushAsk, setShowPushAsk] = useState(false);
+    const askKey = () => 'tianying_push_ask_' + (currentUser ? currentUser.empId : '');
+    const readAsk = () => { try { return JSON.parse(localStorage.getItem(askKey()) || '{}'); } catch (e) { return {}; } };
+    const writeAsk = (o) => { try { localStorage.setItem(askKey(), JSON.stringify(o)); } catch (e) { } };
+    useEffect(() => {
+        if (!currentUser || !window.tyPush) return;
+        const st = window.tyPush.state();
+        if (st !== 'off' && st !== 'need-install') return;
+        const a = readAsk();
+        if (a.never || (a.count || 0) >= 3) return;
+        if (a.at && Date.now() - a.at < 3 * 86400000) return;
+        const timer = setTimeout(() => setShowPushAsk(true), 2500);   /* 等首頁畫面穩定再問，不要一登入就蓋住畫面 */
+        return () => clearTimeout(timer);
+    }, [currentUser === null || currentUser === void 0 ? void 0 : currentUser.empId]);
+    const pushAskLater = () => { const a = readAsk(); writeAsk({ ...a, at: Date.now(), count: (a.count || 0) + 1 }); setShowPushAsk(false); };
+    const pushAskNever = () => { const a = readAsk(); writeAsk({ ...a, never: true }); setShowPushAsk(false); };
     const pushRun = async (fn, okMsg) => {
         if (pushBusy || !window.tyPush) return;
         setPushBusy(true);
@@ -4021,6 +4041,7 @@ function App() {
             layers.push({ k: 'tool', close: closeToolAnimated });
             for (let i = 0; i < toolDepth; i++) layers.push({ k: 'toolInner', close: backInsideTool });
         }
+        if (showPushAsk) layers.push({ k: 'pushAsk', close: pushAskLater });
         if (showNotices) layers.push({ k: 'notices', close: () => setShowNotices(false) });
         if (changePwModal) layers.push({ k: 'changePw', close: () => setChangePwModal(false) });
         if (lineBindModal) layers.push({ k: 'lineBind', close: () => setLineBindModal(false) });
@@ -5317,6 +5338,22 @@ function App() {
                             style: { flex: 1, background: 'rgba(255,255,255,.05)', border: '1px solid rgba(255,255,255,.12)',
                                 borderRadius: 8, padding: 11, fontSize: 13, fontWeight: 700, color: 'var(--muted)',
                                 cursor: 'pointer', fontFamily: "'Microsoft JhengHei',sans-serif" } }, '取消'))))),
+        showPushAsk && (React.createElement("div", { onClick: pushAskLater, style: { position: 'fixed', inset: 0, zIndex: 330, background: 'rgba(0,0,0,.65)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, boxSizing: 'border-box', fontFamily: "'Microsoft JhengHei',sans-serif" } },
+            React.createElement("div", { role: "dialog", "aria-label": "開啟手機通知", onClick: e => e.stopPropagation(), style: { width: '100%', maxWidth: 360, background: 'rgba(17,19,26,.98)', border: '1px solid rgba(212,168,0,.35)', borderRadius: 16, padding: 20, boxShadow: '0 16px 40px rgba(0,0,0,.6)' } },
+                React.createElement("div", { style: { fontSize: 38, textAlign: 'center', marginBottom: 6 } }, "🔔"),
+                React.createElement("div", { style: { fontSize: 17, fontWeight: 900, color: 'var(--gold2)', textAlign: 'center', marginBottom: 8 } }, pushSt === 'need-install' ? "加到主畫面才能收手機通知" : "開啟手機通知？"),
+                React.createElement("div", { style: { fontSize: 14, color: 'var(--text2, #D1D5DB)', lineHeight: 1.7, textAlign: 'center', marginBottom: 16 } },
+                    pushSt === 'need-install'
+                        ? "iPhone 請用 Safari 的「分享」按鈕 →「加入主畫面」，之後從桌面的圖示打開，就能開啟手機通知。"
+                        : "班表異動、班表發佈會直接跳在手機上，不用打開 APP 才知道。之後想關，到右上角 🔔 就能關。"),
+                pushSt !== 'need-install' && React.createElement("button", { disabled: pushBusy, onClick: async () => {
+                        await pushRun(() => window.tyPush.enable().then(() => window.tyPush.test()), '✅ 手機通知已開啟，幾秒內會跳一則測試通知');
+                        if (window.tyPush.state() === 'on') setShowPushAsk(false);
+                        else if (window.tyPush.state() === 'denied') { pushAskNever(); }
+                    }, style: { ...pushBtnStyle, width: '100%', fontSize: 15, minHeight: 48, background: 'linear-gradient(135deg,#D4A800,#FFD700)', border: 'none', color: '#0A0C10' } }, pushBusy ? "處理中…" : "開啟手機通知"),
+                React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 10 } },
+                    React.createElement("button", { onClick: pushAskLater, style: { ...pushBtnStyle, flex: 1, background: 'rgba(255,255,255,.06)', border: '1px solid rgba(255,255,255,.14)', color: '#F5F5F5' } }, pushSt === 'need-install' ? "我知道了" : "稍後再說"),
+                    React.createElement("button", { onClick: pushAskNever, style: { ...pushBtnStyle, flex: 1, background: 'transparent', border: '1px solid rgba(255,255,255,.1)', color: 'var(--muted)' } }, "不用了"))))),
         showNotices && (React.createElement("div", { onClick: () => setShowNotices(false), style: { position: 'fixed', inset: 0, zIndex: 320, background: 'rgba(0,0,0,.55)',
                 display: 'flex', justifyContent: 'flex-end', alignItems: 'flex-start', padding: '64px 12px 12px', boxSizing: 'border-box', fontFamily: "'Microsoft JhengHei',sans-serif" } },
             React.createElement("div", { role: "dialog", "aria-label": "我的通知", className: "ty-notice-panel", onClick: e => e.stopPropagation(), style: { width: '100%', maxWidth: 420, maxHeight: '70vh', display: 'flex', flexDirection: 'column',
