@@ -134,7 +134,7 @@ const REPORT_GAS_URL      = 'https://script.google.com/macros/s/AKfycbwHXlwTMmJy
 // 任何工具（index.html或任一tool_*.html）的前端有改動 → 整數+1；
 // 任何工具的後端（內嵌GAS_CODE或獨立.gs檔）有改動 → 小數+1。
 // 純視覺標示，方便比對現場看到的是不是最新版本，改完任何工具記得同步更新這裡。
-const APP_VERSION = '87.51';
+const APP_VERSION = '88.51';
 
 /* ── 每人每月請假天數上限（2026-10-02 新增）──
    全部假別合計；待審核＋已核准都算、已拒絕不算；同一天重複申請只算一次。
@@ -2844,7 +2844,15 @@ function App() {
     /* ③ 內嵌工具（iframe）載入中先顯示骨架，iframe onLoad 才收起；最多 10 秒保底 */
     const IFRAME_TOOLS = ['closing', 'opening', 'upload', 'emergency', 'signin', 'post', 'aichat', 'logistics', 'handover', 'aiwork', 'car'];
     const [frameLoading, setFrameLoading] = useState(false);
-    const onToolFrameLoad = useCallback(() => setFrameLoading(false), []);
+    /* 2026-12-13 工具內部層級（返回鈕整合）：支援的工具載入完會送 tianying_toolHost 握手，
+       之後每次換畫面回報 tianying_toolNav {depth}。depth>0＝工具停在子畫面，主控台的「返回」先叫工具退一層，
+       在工具首頁（depth 0）才關閉工具回 App 首頁。工具沒支援（沒回報）就維持 0＝原本的直接關閉。 */
+    const toolDepthRef = useRef(0);
+    const onToolFrameLoad = useCallback((ev) => {
+        setFrameLoading(false);
+        toolDepthRef.current = 0; // 新載入的工具一律從首頁（層級 0）開始，不沿用上一個工具／上次的殘值
+        try { if (ev && ev.target && ev.target.contentWindow) ev.target.contentWindow.postMessage({ type: 'tianying_toolHost', v: 1 }, '*'); } catch (e) { }
+    }, []);
     /* ③（必須放在 activeToolId／postView 宣告之後，否則開機就 TDZ 錯誤整個白屏）換工具（或明日哨表切今天/明天，iframe 會重新載入）就重新顯示載入骨架 */
     useEffect(() => {
         if (!IFRAME_TOOLS.includes(activeToolId)) { setFrameLoading(false); return; }
@@ -2966,6 +2974,12 @@ function App() {
     // Listen for schedule data from 資料上傳工具 iframe
     useEffect(() => {
         const handler = (e) => {
+            // 內嵌工具回報目前停在第幾層（只信目前這個工具 iframe 送來的）
+            if (e.data && e.data.type === 'tianying_toolNav') {
+                const fr = document.querySelector('.fx-tool-sheet iframe');
+                if (fr && e.source === fr.contentWindow) toolDepthRef.current = e.data.depth > 0 ? 1 : 0;
+                return;
+            }
             if (e.data && e.data.type === 'tianying_scheduleUpdate') {
                 setExternalScheduleData(e.data);
                 setActiveToolId(null); // close iframe
@@ -4511,6 +4525,14 @@ function App() {
                 React.createElement("button", { id: 'hsh-tool-back-btn', onClick: () => {
                         /* 先播 0.2 秒滑出再關；手機開「減少動態效果」就直接關 */
                         if (toolClosing) return;
+                        /* 工具停在子畫面：先叫它退一層，不關工具。把層級先歸 0——工具若真的還在子畫面
+                           （例如 設定→車況設定 退到 設定）會馬上重新回報 1；若工具卡死沒回應，再按一次就能關掉 */
+                        if (toolDepthRef.current > 0) {
+                            const fr = document.querySelector('.fx-tool-sheet iframe');
+                            if (fr && fr.contentWindow) {
+                                try { toolDepthRef.current = 0; fr.contentWindow.postMessage({ type: 'tianying_toolBack' }, '*'); return; } catch (e) { }
+                            }
+                        }
                         if (window.fxReduced && window.fxReduced()) { setActiveToolId(null); return; }
                         setToolClosing(true);
                         setTimeout(() => { setActiveToolId(null); setToolClosing(false); }, 200);
