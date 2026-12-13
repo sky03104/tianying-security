@@ -119,6 +119,9 @@ function doPost(e) {
     if (action === 'verifySession')      return verifySession(e);
     if (action === 'changePassword')     return changePassword(e);
     if (action === 'getMyNotices')       return getMyNotices(e);
+    if (action === 'registerPush')       return registerPush(e);
+    if (action === 'unregisterPush')     return unregisterPush(e);
+    if (action === 'sendTestPush')       return sendTestPush(e);
     if (action === 'getBillingDraft')    return getBillingDraft(e);
     if (action === 'saveBillingDraft')   return saveBillingDraft(e);
     if (action === 'addPatrolNotices')   return addPatrolNoticesAction_(e);
@@ -2775,6 +2778,284 @@ function getMyNotices(e) {
 }
 
 // ════════════════════════════════════════════════════════════
+// 【手機推播（FCM）】2026-12-13 新增
+// LINE 免費額度每月 200 則、群組推播「有幾人扣幾則」常常用光，站內通知又要打開 APP 才看得到。
+// 改成：員工在 APP 🔔面板按「開啟手機通知」→ 把這支手機的「裝置代碼」記進分頁「推播裝置」→
+// 之後班表異動等通知直接經 Google 的免費推播（FCM）跳在手機上，不扣 LINE 額度。
+//
+//  ・沒開通手機通知的人 → 自動退回原本的 LINE（見 notifyScheduleChange* 各 action）
+//  ・後端沒設定金鑰（指令碼屬性 FCM_SERVICE_ACCOUNT）→ pushNoticeRows_ 什麼都不做、回「沒送到」，
+//    全部退回 LINE，行為跟以前完全一樣，所以這段可以先部署、之後再補金鑰
+//  ・金鑰是私密的：只放指令碼屬性，不進 Git、不給前端
+// ════════════════════════════════════════════════════════════
+var PUSH_SHEET_NAME_ = '推播裝置';
+var PUSH_MAX_DEVICES_PER_EMP_ = 5;          // 一個人最多記 5 支手機，超過刪最舊
+var PUSH_APP_URL_ = 'https://sky03104.github.io/tianying-security/index.html';
+var PUSH_ICON_URL_ = 'https://sky03104.github.io/tianying-security/icon.png';
+var PUSH_BODY_MAX_ = 180;
+var PUSH_BATCH_ = 50;                       // UrlFetchApp.fetchAll 一批送幾則
+
+function getPushSheet_() {
+  var ss = ss_();
+  var sh = ss.getSheetByName(PUSH_SHEET_NAME_);
+  if (!sh) {
+    sh = ss.insertSheet(PUSH_SHEET_NAME_);
+    sh.appendRow(['ID', '工號', '姓名', '裝置代碼', '裝置說明', '建立時間', '最後更新']);
+    sh.setFrozenRows(1);
+    sh.getRange(1, 1, 1, 7).setBackground('#D4A800').setFontColor('#0A0C10').setFontWeight('bold');
+    sh.getRange('B:B').setNumberFormat('@'); // 工號存純文字
+  }
+  return sh;
+}
+
+function pushNow_() { return Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy/MM/dd HH:mm:ss'); }
+
+/** 讀「推播裝置」全部列 → [{row, empId, token}]（row 是試算表實際列號） */
+function readPushDevices_() {
+  var sh = ss_().getSheetByName(PUSH_SHEET_NAME_);
+  if (!sh || sh.getLastRow() < 2) return [];
+  var data = sh.getRange(2, 1, sh.getLastRow() - 1, 7).getValues();
+  var out = [];
+  for (var i = 0; i < data.length; i++) {
+    var t = String(data[i][3] || '').trim();
+    if (!t) continue;
+    out.push({ row: i + 2, id: Number(data[i][0]) || 0, empId: String(data[i][1]).trim(), token: t });
+  }
+  return out;
+}
+
+/** 【action: registerPush】登入者註冊自己這支手機（同一個裝置代碼重複註冊＝更新歸屬） */
+function registerPush(e) {
+  var lock = LockService.getScriptLock();
+  try {
+    var d = JSON.parse((e.parameter && e.parameter.data) || '{}');
+    var u = verifyToken_(d.token);
+    if (!u) return jsonRes({status:'err', code:'INVALID', msg:'登入已失效，請重新登入'});
+    var tok = String(d.fcmToken || '').trim();
+    if (tok.length < 20 || tok.length > 4096 || /\s/.test(tok)) return jsonRes({status:'err', msg:'裝置代碼格式不正確'});
+    var ua = String(d.ua || '').slice(0, 120);
+    lock.waitLock(20000);
+    var sh = getPushSheet_();
+    var last = sh.getLastRow();
+    var data = last > 1 ? sh.getRange(2, 1, last - 1, 7).getValues() : [];
+    var empId = String(u.empId), now = pushNow_();
+    var maxId = 0, found = -1;
+    for (var i = 0; i < data.length; i++) {
+      var n = Number(data[i][0]);
+      if (isFinite(n) && n > maxId && n < 1e9) maxId = n;
+      if (String(data[i][3]).trim() === tok) found = i;
+    }
+    if (found >= 0) {
+      // 同一支手機換人登入／重新註冊：改歸屬、更新時間
+      sh.getRange(found + 2, 2, 1, 2).setValues([[empId, u.name || '']]);
+      sh.getRange(found + 2, 5).setValue(ua);
+      sh.getRange(found + 2, 7).setValue(now);
+    } else {
+      sh.appendRow([maxId + 1, "'" + empId, u.name || '', tok, ua, now, now]);
+    }
+    // 每人最多 PUSH_MAX_DEVICES_PER_EMP_ 支：超過就刪最舊的（由下往上刪，列號才不會跑掉）
+    var all = readPushDevices_().filter(function (x) { return x.empId === empId; });
+    if (all.length > PUSH_MAX_DEVICES_PER_EMP_) {
+      all.sort(function (a, b) { return a.id - b.id; });
+      var drop = all.slice(0, all.length - PUSH_MAX_DEVICES_PER_EMP_).map(function (x) { return x.row; }).sort(function (a, b) { return b - a; });
+      for (var k = 0; k < drop.length; k++) sh.deleteRow(drop[k]);
+    }
+    return jsonRes({status:'ok'});
+  } catch (err) {
+    return jsonRes({status:'err', code:'SERVER', msg: err.toString()});
+  } finally {
+    try { lock.releaseLock(); } catch (x) {}
+  }
+}
+
+/** 【action: unregisterPush】只能移除「自己名下」的裝置代碼 */
+function unregisterPush(e) {
+  var lock = LockService.getScriptLock();
+  try {
+    var d = JSON.parse((e.parameter && e.parameter.data) || '{}');
+    var u = verifyToken_(d.token);
+    if (!u) return jsonRes({status:'err', code:'INVALID', msg:'登入已失效，請重新登入'});
+    var tok = String(d.fcmToken || '').trim();
+    if (!tok) return jsonRes({status:'ok'});
+    lock.waitLock(20000);
+    var sh = ss_().getSheetByName(PUSH_SHEET_NAME_);
+    if (!sh) return jsonRes({status:'ok'});
+    var devs = readPushDevices_();
+    for (var i = devs.length - 1; i >= 0; i--) {
+      if (devs[i].token === tok && devs[i].empId === String(u.empId)) sh.deleteRow(devs[i].row);
+    }
+    return jsonRes({status:'ok'});
+  } catch (err) {
+    return jsonRes({status:'err', code:'SERVER', msg: err.toString()});
+  } finally {
+    try { lock.releaseLock(); } catch (x) {}
+  }
+}
+
+/** 【action: sendTestPush】傳一則測試通知給登入者自己的所有手機 */
+function sendTestPush(e) {
+  try {
+    var d = JSON.parse((e.parameter && e.parameter.data) || '{}');
+    var u = verifyToken_(d.token);
+    if (!u) return jsonRes({status:'err', code:'INVALID', msg:'登入已失效，請重新登入'});
+    var r = pushNoticeRows_([{ empId: String(u.empId), title: '🔔 天鷹保全 測試通知', body: '收到這則，代表手機通知已經設定好了 ✅' }]);
+    if (!r.configured) return jsonRes({status:'err', code:'NOCONF', msg:'後端還沒設定推播金鑰（FCM_SERVICE_ACCOUNT），請主管先完成部署'});
+    if (!r.delivered[String(u.empId)]) return jsonRes({status:'err', code:'NODEVICE', msg:'沒有送到你的手機（裝置代碼可能失效），請關閉後重新開啟手機通知'});
+    return jsonRes({status:'ok', sent: r.sent});
+  } catch (err) {
+    return jsonRes({status:'err', code:'SERVER', msg: err.toString()});
+  }
+}
+
+// ── 服務帳戶金鑰 → Google 存取權杖（JWT） ──
+function pushConfig_() {
+  var raw = PropertiesService.getScriptProperties().getProperty('FCM_SERVICE_ACCOUNT');
+  if (!raw) return null;
+  try {
+    var c = JSON.parse(raw);
+    if (c && c.client_email && c.private_key && c.project_id) return c;
+  } catch (err) {}
+  console.error('FCM_SERVICE_ACCOUNT 不是正確的服務帳戶金鑰 JSON');
+  return null;
+}
+function pushB64u_(s) { return Utilities.base64EncodeWebSafe(s, Utilities.Charset.UTF_8).replace(/=+$/, ''); }
+function pushAccessToken_(conf, force) {
+  var cache = CacheService.getScriptCache();
+  if (!force) { var c = cache.get('fcm_at'); if (c) return c; }
+  var now = Math.floor(Date.now() / 1000);
+  var head = pushB64u_(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  var claim = pushB64u_(JSON.stringify({ iss: conf.client_email, scope: 'https://www.googleapis.com/auth/firebase.messaging',
+    aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 }));
+  var sig = Utilities.base64EncodeWebSafe(Utilities.computeRsaSha256Signature(head + '.' + claim, conf.private_key)).replace(/=+$/, '');
+  var res = UrlFetchApp.fetch('https://oauth2.googleapis.com/token', { method: 'post', muteHttpExceptions: true,
+    payload: { grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: head + '.' + claim + '.' + sig } });
+  var body = {};
+  try { body = JSON.parse(res.getContentText()); } catch (x) {}
+  if (res.getResponseCode() !== 200 || !body.access_token) {
+    throw new Error('取得 Google 存取權杖失敗 HTTP ' + res.getResponseCode() + '：' + String(res.getContentText()).slice(0, 200));
+  }
+  cache.put('fcm_at', body.access_token, 3000); // 權杖 1 小時有效，快取 50 分鐘
+  return body.access_token;
+}
+
+/** 這個裝置代碼是不是「永久失效」（手機解除安裝／關閉通知）→ 該從清單刪掉 */
+function pushIsDeadToken_(code, text) {
+  if (code === 404) return true;
+  if (code === 400 && /INVALID_ARGUMENT|registration token/i.test(text)) return true;
+  return /UNREGISTERED/.test(text);
+}
+
+/**
+ * 核心：把訊息送給一批裝置。msgs＝[{empId, token, title, body}]
+ * 回傳 { delivered:{工號:true}, sent:成功則數, dead:[失效代碼] }
+ */
+function pushSend_(conf, msgs) {
+  var delivered = {}, dead = [], sent = 0;
+  if (!msgs.length) return { delivered: delivered, sent: 0, dead: dead };
+  var at = pushAccessToken_(conf, false);
+  var url = 'https://fcm.googleapis.com/v1/projects/' + conf.project_id + '/messages:send';
+  var mk = function (m, tokenStr) {
+    return { url: url, method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      headers: { Authorization: 'Bearer ' + tokenStr },
+      payload: JSON.stringify({ message: {
+        token: m.token,
+        notification: { title: m.title, body: m.body },
+        webpush: { headers: { Urgency: 'high', TTL: '86400' },
+          notification: { icon: PUSH_ICON_URL_, badge: PUSH_ICON_URL_ },
+          fcm_options: { link: PUSH_APP_URL_ } }
+      } }) };
+  };
+  for (var i = 0; i < msgs.length; i += PUSH_BATCH_) {
+    var chunk = msgs.slice(i, i + PUSH_BATCH_);
+    var resps = UrlFetchApp.fetchAll(chunk.map(function (m) { return mk(m, at); }));
+    // 權杖被拒（過期／被撤銷）→ 換一張新的整批重送一次
+    if (resps.some(function (r) { return r.getResponseCode() === 401; })) {
+      at = pushAccessToken_(conf, true);
+      resps = UrlFetchApp.fetchAll(chunk.map(function (m) { return mk(m, at); }));
+    }
+    for (var j = 0; j < resps.length; j++) {
+      var code = resps[j].getResponseCode();
+      if (code === 200) { delivered[chunk[j].empId] = true; sent++; }
+      else {
+        var txt = String(resps[j].getContentText());
+        if (pushIsDeadToken_(code, txt)) dead.push(chunk[j].token);
+        else console.error('FCM 推播失敗 HTTP ' + code + '：' + txt.slice(0, 200));
+      }
+    }
+  }
+  return { delivered: delivered, sent: sent, dead: dead };
+}
+
+/** 刪掉失效的裝置代碼（由下往上刪） */
+function pushRemoveDead_(deadTokens) {
+  if (!deadTokens || !deadTokens.length) return;
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(20000);
+    var sh = ss_().getSheetByName(PUSH_SHEET_NAME_);
+    if (!sh) return;
+    var set = {};
+    deadTokens.forEach(function (t) { set[t] = true; });
+    var devs = readPushDevices_();
+    for (var i = devs.length - 1; i >= 0; i--) if (set[devs[i].token]) sh.deleteRow(devs[i].row);
+  } catch (err) {
+    console.error('pushRemoveDead_ 失敗：' + err.toString());
+  } finally {
+    try { lock.releaseLock(); } catch (x) {}
+  }
+}
+
+/**
+ * 站內通知那批資料順便推到手機。rows＝[{empId或'ALL', title, body}]（跟 addNotices_ 同格式）
+ * 回傳 { configured, delivered:{工號:true, ALL:true?}, sent }
+ *  ・configured=false：後端沒設金鑰，沒有任何東西被送出
+ *  ・delivered[工號]=true：這個人至少有一支手機收到 → 呼叫端可以不再發 LINE
+ * 任何錯誤都吞掉（推播失敗不能害班表異動流程中斷），結果就是「沒送到」→ 退回 LINE。
+ */
+function pushNoticeRows_(rows) {
+  var result = { configured: false, delivered: {}, sent: 0 };
+  try {
+    var conf = pushConfig_();
+    if (!conf || !rows || !rows.length) return result;
+    result.configured = true;
+    var devs = readPushDevices_();
+    if (!devs.length) return result;
+    var byEmp = {};
+    devs.forEach(function (dv) { (byEmp[dv.empId] = byEmp[dv.empId] || []).push(dv); });
+    var msgs = [];
+    rows.forEach(function (r) {
+      var title = String(r.title || '').slice(0, 60);
+      var body = String(r.body || '').slice(0, PUSH_BODY_MAX_);
+      var to = String(r.empId || '');
+      var targets = (to === 'ALL') ? devs : (byEmp[to] || []);
+      targets.forEach(function (dv) { msgs.push({ empId: (to === 'ALL' ? 'ALL' : dv.empId), token: dv.token, title: title, body: body }); });
+    });
+    var r2 = pushSend_(conf, msgs);
+    result.delivered = r2.delivered;
+    result.sent = r2.sent;
+    pushRemoveDead_(r2.dead);
+  } catch (err) {
+    console.error('pushNoticeRows_ 失敗：' + err.toString());
+    result.delivered = {};
+  }
+  return result;
+}
+
+/** 在 GAS 編輯器手動執行：檢查金鑰、權杖、裝置數，並看每個人有幾支手機 */
+function 診斷手機推播() {
+  var conf = pushConfig_();
+  if (!conf) { Logger.log('❌ 指令碼屬性 FCM_SERVICE_ACCOUNT 沒設定或格式不對（要貼服務帳戶金鑰整份 JSON）'); return; }
+  Logger.log('✅ 金鑰：專案 ' + conf.project_id + '、帳戶 ' + conf.client_email);
+  try { pushAccessToken_(conf, true); Logger.log('✅ 已成功向 Google 換到存取權杖（金鑰有效）'); }
+  catch (err) { Logger.log('❌ ' + err.message); return; }
+  var devs = readPushDevices_();
+  var per = {};
+  devs.forEach(function (d) { per[d.empId] = (per[d.empId] || 0) + 1; });
+  Logger.log('📱 已註冊手機 ' + devs.length + ' 支、共 ' + Object.keys(per).length + ' 人：' + JSON.stringify(per));
+  Logger.log('要試寄請在 APP 🔔面板按「傳測試通知給我」。');
+}
+
+// ════════════════════════════════════════════════════════════
 // 【請款資料雲端暫存】（2026-12-01，tool_billing.html 用）
 // 咖哩要求暫存跨裝置同步：每個「年月」一列（分頁「請款暫存」），內容是前端打包好的 JSON 字串，
 // 後端只存、不解讀內容（只驗是合法 JSON、不超過大小），所以前端欄位以後怎麼改都不用動這裡。
@@ -2947,11 +3228,15 @@ function notifyScheduleChangeAction_(e) {
     if (!d.name || !d.shiftType || !d.days || !d.days.length) {
       return jsonRes({status:'ok', skipped:true}); // 無變動，靜默忽略
     }
-    addNotices_(scheduleChangeNotices_([d])); // 站內通知（沒綁 LINE 的人也看得到）
+    var noticeRows = scheduleChangeNotices_([d]);
+    addNotices_(noticeRows); // 站內通知（沒綁 LINE 的人也看得到）
+    // 2026-12-13：手機推播優先（不扣 LINE 額度）；這個人有手機收到就不再發 LINE，沒收到才退回 LINE
+    var appPush = pushNoticeRows_(noticeRows);
 
     // ── 即時推播一次（不再寫入佇列、不靠5分鐘輪詢，避免重複推播）──
     var empInfo = getEmpInfoByName_(d.name);
     if (!empInfo) return jsonRes({status:'ok', skipped:'查無工號'});
+    if (appPush.delivered[empInfo.empId]) return jsonRes({status:'ok', appPushed:1, pushed:0});
     var lineUserId = getLineUserIdByEmpId_(empInfo.empId);
     if (!lineUserId) return jsonRes({status:'ok', skipped:'未綁定LINE'});
 
@@ -3065,14 +3350,19 @@ function notifyScheduleChangeBatchAction_(e) {
       if (it && it.name && it.shiftType && it.days && it.days.length) valid.push(it);
     }
     if (!valid.length) return jsonRes({status:'ok', skipped:true});
-    var noticed = addNotices_(scheduleChangeNotices_(valid)); // 站內通知（沒綁 LINE 的人也看得到）
+    var noticeRows = scheduleChangeNotices_(valid);
+    var noticed = addNotices_(noticeRows); // 站內通知（沒綁 LINE 的人也看得到）
+    // 2026-12-13：手機推播優先；有手機收到的人不再發 LINE，沒收到才退回 LINE
+    var appPush = pushNoticeRows_(noticeRows);
 
     var today = getTaipeiToday_();
     var pushed = 0;
+    var appPushed = 0;
     for (var i = 0; i < valid.length; i++) {
       var it = valid[i];
       var empInfo = getEmpInfoByName_(it.name);
       if (!empInfo) continue;
+      if (appPush.delivered[empInfo.empId]) { appPushed++; continue; }
       var lineUserId = getLineUserIdByEmpId_(empInfo.empId);
       if (!lineUserId) continue;
 
@@ -3100,7 +3390,7 @@ function notifyScheduleChangeBatchAction_(e) {
       if (pushed % 10 === 0) Utilities.sleep(150);
     }
 
-    return jsonRes({status:'ok', pushed: pushed, noticed: noticed});
+    return jsonRes({status:'ok', pushed: pushed, appPushed: appPushed, noticed: noticed});
   } catch (err) {
     return jsonRes({status:'err', msg:err.toString()});
   }
@@ -3126,13 +3416,24 @@ function notifyScheduleChangeBulkAction_(e) {
       body: '本次共 ' + count + ' 人異動，請至班表管理查看最新班表。' });
     addNotices_(noticeRows);
 
+    // 2026-12-13：手機推播（逐人、各自有收到自己哪幾天改了）。
+    // LINE 群組那則預設照發（沒開手機通知的人靠它）；系統設定填 pushSkipGroupLine=1，且有手機收到時才省略
+    // 有逐人明細就只推個人那幾則（有異動的人才收到，且不會再多收一則全員通知）；
+    // 舊版班表管理沒帶明細時，才退回推全員那一則
+    var personalRows = noticeRows.filter(function (r) { return r.empId !== 'ALL'; });
+    var appPush = pushNoticeRows_(personalRows.length ? personalRows : [
+      { empId: 'ALL', title: (cfg ? cfg.label : '') + '班表大幅更新', body: '本次共 ' + count + ' 人異動，請查看最新班表。' }]);
+    if (appPush.sent > 0 && readSettingStr_('pushSkipGroupLine', '') === '1') {
+      return jsonRes({status:'ok', shiftType: shiftType, count: count, appPushed: appPush.sent, lineSkipped: true});
+    }
+
     var groupId = readSettingStr_('tomorrowPostGroupId', '');
     if (!groupId) return jsonRes({status:'err', msg:'尚未設定群組ID，請先把機器人加入群組'});
 
     var code = pushTextToGroup_(groupId, msg);
     if (code !== 200) return jsonRes({status:'err', msg:'群組推播失敗 HTTP ' + code});
 
-    return jsonRes({status:'ok', shiftType: shiftType, count: count});
+    return jsonRes({status:'ok', shiftType: shiftType, count: count, appPushed: appPush.sent});
   } catch (err) {
     return jsonRes({status:'err', msg:err.toString()});
   }
@@ -3148,7 +3449,13 @@ function monthScheduleReleasedAction_(e) {
     if (!cfg) return jsonRes({status:'err', msg:'未知班別:' + shiftType});
 
     var msg = '📅 ' + ym + ' 班表已發佈，輸入「本月班表」即可查詢完整內容。';
-    addNotices_([{ empId: 'ALL', type: 'monthRelease', title: ym + ' ' + cfg.label + '班表已發佈', body: '請至班表管理查看完整月班表。' }]);
+    var releaseRow = { empId: 'ALL', type: 'monthRelease', title: ym + ' ' + cfg.label + '班表已發佈', body: '請至班表管理查看完整月班表。' };
+    addNotices_([releaseRow]);
+    // 2026-12-13：手機推播給所有已開啟的人；LINE 群組那則預設照發，pushSkipGroupLine=1 且有手機收到才省略
+    var appPush = pushNoticeRows_([releaseRow]);
+    if (appPush.sent > 0 && readSettingStr_('pushSkipGroupLine', '') === '1') {
+      return jsonRes({status:'ok', shiftType: shiftType, ym: ym, appPushed: appPush.sent, lineSkipped: true});
+    }
 
     var groupId = readSettingStr_('tomorrowPostGroupId', '');
     if (!groupId) return jsonRes({status:'err', msg:'尚未設定群組ID，請先把機器人加入群組'});
@@ -3156,7 +3463,7 @@ function monthScheduleReleasedAction_(e) {
     var code = pushTextToGroup_(groupId, msg);
     if (code !== 200) return jsonRes({status:'err', msg:'群組推播失敗 HTTP ' + code});
 
-    return jsonRes({status:'ok', shiftType: shiftType, ym: ym});
+    return jsonRes({status:'ok', shiftType: shiftType, ym: ym, appPushed: appPush.sent});
   } catch (err) {
     return jsonRes({status:'err', msg:err.toString()});
   }
