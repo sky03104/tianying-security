@@ -584,6 +584,20 @@ input[type=text]:focus{border-color:rgba(212,168,0,.5);box-shadow:0 0 0 3px rgba
       </div>
     </div>
 
+    <!-- 哨表 × 月班表核對結果 -->
+    <div class="modal-overlay hidden" id="gd-roster-modal">
+      <div class="modal-box" style="max-height:88vh;display:flex;flex-direction:column;">
+        <i class="ti ti-alert-triangle modal-icon"></i>
+        <div class="modal-title">哨表跟月班表有出入</div>
+        <div class="modal-sub" style="margin-bottom:1rem;">請確認是否為臨時調班／支援，沒問題可繼續上傳</div>
+        <div id="gd-roster-body" style="overflow-y:auto;flex:1;min-height:0;margin-bottom:1rem;font-size:14px;line-height:1.6;"></div>
+        <div class="modal-btns">
+          <button class="modal-btn-cancel" onclick="gdRosterCancel()"><i class="ti ti-x"></i> 取消上傳</button>
+          <button class="modal-btn-print" onclick="gdRosterGo()"><i class="ti ti-upload"></i> 仍要上傳</button>
+        </div>
+      </div>
+    </div>
+
     <!-- 列印對話框 -->
     <div class="modal-overlay hidden" id="gd-print-modal">
       <div class="modal-box">
@@ -1393,7 +1407,118 @@ async function gdHandleFiles(fileList){
   document.getElementById('gd-dz-file').style.display='block';
   document.getElementById('gd-file-name-txt').textContent=gdQueue.length===1?gdQueue[0].file.name:('已選 '+gdQueue.length+' 個哨表檔');
   gdRenderQueue();
-  setTimeout(function(){gdStartUpload();},400);
+  setTimeout(function(){gdPreflight();},400);
+}
+
+// ===== 哨表 × 月班表核對（2026-12-16）=====
+// 上傳前把哨表上排的人，跟當天月班表「有班的人」對一遍：①休假／無班卻被排進哨表 ②有班卻沒排進哨表。
+// 只提醒、不擋死（臨時調班、外部支援是正常情況），按「仍要上傳」就照舊上傳；核對本身失敗（連不上、該月班表未上傳）也不擋上傳。
+const GD_ROSTER_URL='https://script.google.com/macros/s/AKfycbzGCuMUEksvU88-WdoJ6DhJ0zOkQi8zC7x7zXIfVOvLW0dOs7s9bCW1sCF1Ij2rGDr63Q/exec'; // 哨表產生 GAS（getMonthlyRoster／getEmployeeNames，唯讀）
+// 從哨表 rows 抓出排班的人：格子形如「姓名\n0800-2000」，帶隊幹部格前面多「帶隊幹部：」；班別依起始時間判斷（≥2000 或 <0800＝晚班）
+function gdExtractPostPeople(rows){
+  const timeRe=/(\d{4})-(\d{4})/, cnRe=/^[一-龥]{2,4}$/;
+  const seen={}, list=[];
+  (rows||[]).forEach(function(row){
+    (row||[]).forEach(function(cell){
+      const raw=String(cell==null?'':cell).trim();
+      const m=raw.match(timeRe);
+      if(!m)return;
+      const name=raw.split('\n')[0].replace(/^\s*帶隊幹部\s*[:：]\s*/,'').trim();
+      if(!cnRe.test(name))return;
+      const st=parseInt(m[1],10);
+      const shift=(st>=2000||st<800)?'late':'early';
+      const k=name+'|'+shift;
+      if(seen[k])return; seen[k]=true;
+      list.push({name:name,shift:shift});
+    });
+  });
+  return list;
+}
+// roster＝getMonthlyRoster 的 data（{early:[{name,code}],late:[...]}）；allNames＝班表上所有員工姓名（null＝取不到）
+function gdCheckRoster(people,roster,allNames){
+  const on={early:{},late:{}};
+  ['early','late'].forEach(function(k){(roster[k]||[]).forEach(function(r){on[k][r.name]=r.code;});});
+  const known={}; (allNames||[]).forEach(function(n){known[n]=true;});
+  const sheetNames={};
+  const out={offDuty:[],unknown:[],shiftMismatch:[],missing:[]};
+  const doneName={};
+  people.forEach(function(p){
+    sheetNames[p.name]=true;
+    const inE=p.name in on.early, inL=p.name in on.late;
+    if(!inE&&!inL){
+      if(doneName[p.name])return; doneName[p.name]=true;
+      (allNames&&known[p.name]?out.offDuty:out.unknown).push(p.name);
+    } else if(!(p.name in on[p.shift])){
+      out.shiftMismatch.push({name:p.name,post:p.shift,roster:inE?'early':'late'});
+    }
+  });
+  ['early','late'].forEach(function(k){
+    (roster[k]||[]).forEach(function(r){
+      if(!sheetNames[r.name])out.missing.push({name:r.name,code:r.code,shift:k});
+    });
+  });
+  return out;
+}
+function gdRosterHasIssue(o){return !!(o&&(o.offDuty.length||o.shiftMismatch.length||o.missing.length||o.unknown.length));}
+async function gdRosterCall(action,data){
+  let emp='upload';
+  try{const u=JSON.parse(localStorage.getItem('hsh_session_user')||'{}');if(u&&u.empId)emp=String(u.empId);}catch(e){}
+  const res=await fetch(GD_ROSTER_URL,{method:'POST',body:JSON.stringify(Object.assign({action:action,empId:emp},data||{}))});
+  return JSON.parse(await res.text());
+}
+let gdRosterPending=null;
+async function gdPreflight(){
+  if(gdBusy||!gdQueue.length)return;
+  gdSetProgress(5,'核對月班表中…');
+  const bad=[];
+  try{
+    let allNames=null;
+    try{const n=await gdRosterCall('getEmployeeNames');if(n.status==='ok')allNames=n.data;}catch(e){}
+    for(const q of gdQueue){
+      try{
+        const people=gdExtractPostPeople(gdBuildPayload(q.b64).rows);
+        if(!people.length){gdLog('info',q.date.ymd+'：哨表上讀不到排班人員，略過核對');continue;}
+        const r=await gdRosterCall('getMonthlyRoster',{year:q.date.year,month:q.date.month,day:q.date.day});
+        if(r.status!=='ok'||!r.data||r.data.missing){gdLog('info',q.date.ymd+'：無法核對（'+gdEsc((r&&r.msg)||'班表讀取失敗')+'）');continue;}
+        const o=gdCheckRoster(people,r.data,allNames);
+        if(gdRosterHasIssue(o))bad.push({date:q.date,o:o});
+        else gdLog('ok',q.date.ymd+'：哨表與月班表核對一致');
+      }catch(e){gdLog('info',q.date.ymd+'：核對失敗，直接上傳（'+gdEsc(e.message)+'）');}
+    }
+  }finally{gdSetProgress(0,'');}
+  if(!bad.length){gdStartUpload();return;}
+  gdRosterPending=bad;
+  gdRenderRosterModal(bad);
+}
+function gdRenderRosterModal(bad){
+  const W=['日','一','二','三','四','五','六'];
+  const sec=function(color,title,items){
+    return items.length?'<div style="margin-bottom:10px;"><div style="color:'+color+';font-weight:700;">'+title+'（'+items.length+'）</div><div style="color:#F5F5F5;">'+items.join('、')+'</div></div>':'';
+  };
+  const sh={early:'早班',late:'晚班'};
+  document.getElementById('gd-roster-body').innerHTML=bad.map(function(b){
+    const o=b.o, d=b.date;
+    return '<div style="background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);border-radius:10px;padding:10px 12px;margin-bottom:8px;">'+
+      '<div style="font-weight:700;color:#FFD700;margin-bottom:6px;">'+d.month+'/'+d.day+(d.weekday?'（'+gdEsc(d.weekday)+'）':'')+'</div>'+
+      sec('#F87171','班表休假／無班卻被排進哨表',o.offDuty.map(gdEsc))+
+      sec('#FB923C','班表有班卻沒排進哨表',o.missing.map(function(m){return gdEsc(m.name)+'（'+sh[m.shift]+'・'+gdEsc(m.code)+'）';}))+
+      sec('#FB923C','早晚班跟班表不同',o.shiftMismatch.map(function(m){return gdEsc(m.name)+'（排'+sh[m.post]+'，班表'+sh[m.roster]+'）';}))+
+      sec('#9CA3AF','不在班表名單（支援人員或姓名有誤？）',o.unknown.map(gdEsc))+
+      '</div>';
+  }).join('');
+  document.getElementById('gd-roster-modal').classList.remove('hidden');
+}
+function gdRosterCancel(){
+  document.getElementById('gd-roster-modal').classList.add('hidden');
+  gdRosterPending=null;
+  gdClearAll();
+  gdLog('info','已取消上傳，請修正哨表後重新選擇檔案');
+}
+function gdRosterGo(){
+  document.getElementById('gd-roster-modal').classList.add('hidden');
+  gdRosterPending=null;
+  gdLog('info','已確認，照哨表內容上傳');
+  gdStartUpload();
 }
 
 async function gdStartUpload(){
