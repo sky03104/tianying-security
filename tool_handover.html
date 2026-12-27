@@ -228,6 +228,7 @@ function x(s) {
 
 async function apiCall(method, params) {
   if (!gasUrl) { showToast('尚未設定 GAS 連線網址', 'err'); return { status: 'error', msg: '未設定 GAS URL' }; }
+  params = Object.assign({ token: localStorage.getItem('hsh_auth_token') || '' }, params);
   try {
     let res;
     if (method === 'GET') {

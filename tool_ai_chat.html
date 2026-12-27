@@ -493,7 +493,7 @@
     sendBtn.disabled = true;
 
     var payload = {
-      action:'chat', message:text, history:history.slice(0,-1),
+      action:'chat', token:localStorage.getItem('hsh_auth_token')||'', message:text, history:history.slice(0,-1),
       empId:empId, role:role, vocabLevel:profile.vocabLevel
     };
 
@@ -708,7 +708,7 @@
     // 讀現有設定
     fetch(GAS_URL, {
       method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'},
-      body: JSON.stringify({ action:'getConfig', role:role })
+      body: JSON.stringify({ action:'getConfig', token:localStorage.getItem('hsh_auth_token')||'', role:role })
     }).then(function(r){return r.json();}).then(function(d){
       if (d.status==='ok'){
         $('admin-rules').value = d.rules || '';
@@ -720,7 +720,7 @@
   function saveAdmin(){
     fetch(GAS_URL, {
       method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'},
-      body: JSON.stringify({ action:'saveConfig', role:role,
+      body: JSON.stringify({ action:'saveConfig', token:localStorage.getItem('hsh_auth_token')||'', role:role,
         rules:$('admin-rules').value, forceLevel:$('admin-level').value })
     }).then(function(r){return r.json();}).then(function(d){
       if (d.status==='ok'){ toast('✅ 已儲存', true); closeAdmin(); }

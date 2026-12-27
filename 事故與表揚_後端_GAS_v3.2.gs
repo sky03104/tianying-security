@@ -257,7 +257,7 @@ function notifyReportToLine_(d) {
     if (!NOTIFY_GAS_URL || NOTIFY_GAS_URL.indexOf('請填入') === 0) return;
     UrlFetchApp.fetch(NOTIFY_GAS_URL, {
       method: 'post',
-      payload: { action: 'notifyNewReport', data: JSON.stringify({
+      payload: { secret: PropertiesService.getScriptProperties().getProperty('INTERNAL_SECRET') || '', action: 'notifyNewReport', data: JSON.stringify({
         empId: d.empId || '未登入', name: d.name || '', date: d.date || '',
         time: d.time || '', location: d.location || '', category: d.category || '',
         description: d.description || ''
@@ -274,7 +274,7 @@ function notifyFeedbackToLine_(d) {
     if (!NOTIFY_GAS_URL || NOTIFY_GAS_URL.indexOf('請填入') === 0) return;
     UrlFetchApp.fetch(NOTIFY_GAS_URL, {
       method: 'post',
-      payload: { action: 'notifyNewFeedback', data: JSON.stringify({
+      payload: { secret: PropertiesService.getScriptProperties().getProperty('INTERNAL_SECRET') || '', action: 'notifyNewFeedback', data: JSON.stringify({
         type: d.type || '', target: d.target || '', category: d.category || '',
         description: d.description || '', date: d.date || '',
         empId: d.empId || '未登入', name: d.name || ''

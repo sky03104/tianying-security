@@ -114,6 +114,14 @@ function doPost(e) {
 
     var action = e.parameter.action || '';
 
+    // 伺服器之間的通知呼叫與手動推播
+    if (/^(notify|monthScheduleReleased)/.test(action)) {
+      var denyNotify = authInternal_(e, LEAVE_MANAGE_ROLES_); if (denyNotify) return denyNotify;
+    }
+    if (action === 'pushTomorrowPost') {
+      var denyPush = authReq_(e, ['admin']); if (denyPush.fail) return denyPush.fail;
+    }
+
     // ── 登入驗證（2026-07-26 新增，密碼比對從前端搬到後端）──
     if (action === 'login')              return login(e);
     if (action === 'verifySession')      return verifySession(e);
@@ -186,9 +194,9 @@ function doGet(e) {
     if (action === 'bootstrap')         return bootstrap(e);
 
     if (action === 'resolveEmp')        return resolveEmp(e);
-    if (action === 'previewTomorrowPost') return previewTomorrowPost(e);
-    if (action === 'getTomorrowPost')     return getTomorrowPost(e);
-    if (action === 'getTodayPost')        return getTodayPost(e);
+    if (action === 'previewTomorrowPost') return authPost_(e) || previewTomorrowPost(e);
+    if (action === 'getTomorrowPost')     return authPost_(e) || getTomorrowPost(e);
+    if (action === 'getTodayPost')        return authPost_(e) || getTodayPost(e);
 
     return jsonRes({status:'ok', msg:'天鷹保全APP API 正常 ✓'});
   } catch(err) {
@@ -371,6 +379,35 @@ function routeGetLeaveRequests_(e) {
 function routeGetLineBindings_(e) {
   var a = authReq_(e, ACCOUNT_REVIEW_ROLES_); if (a.fail) return a.fail;
   return getLineBindings();
+}
+
+// ── 第二批（2026-12-27）──
+var POST_LINK_TTL_MS_ = 48 * 60 * 60 * 1000;   // LINE 卡片上的哨表連結有效時間
+
+// LINE 裡點開哨表頁沒有登入狀態，連結帶一組只能看哨表的簽章
+function postPageUrl_() {
+  var payload = 'post|' + (new Date().getTime() + POST_LINK_TTL_MS_);
+  return POST_PAGE_URL + '?k=' + Utilities.base64EncodeWebSafe(payload) + '.' + signPayload_(payload);
+}
+function validPostKey_(k) {
+  var parts = String(k || '').split('.');
+  if (parts.length !== 2) return false;
+  var payload;
+  try { payload = Utilities.newBlob(Utilities.base64DecodeWebSafe(parts[0])).getDataAsString(); }
+  catch (e) { return false; }
+  var seg = payload.split('|');
+  return signPayload_(payload) === parts[1] && seg[0] === 'post' && new Date().getTime() <= Number(seg[1]);
+}
+// 回傳 null＝可以看哨表
+function authPost_(e) {
+  if (e && e.parameter && validPostKey_(e.parameter.k)) return null;
+  return authReq_(e).fail || null;
+}
+// 其他 GAS 發通知用：指令碼屬性 INTERNAL_SECRET 還沒設定前照舊放行
+function authInternal_(e, roles) {
+  var secret = PropertiesService.getScriptProperties().getProperty('INTERNAL_SECRET');
+  if (!secret || (e && e.parameter && e.parameter.secret === secret)) return null;
+  return authReq_(e, roles).fail || null;
 }
 
 // 從 data JSON 或表單參數取 token（兩種前端送法都收）
@@ -1436,6 +1473,7 @@ function pushNewAnnouncements_(list, oldIds, titlePrefix) {
 
 // 整份覆寫公告（最後寫入為準）。新圖(base64)上傳 Drive 換連結，舊圖(連結)沿用。回傳含連結的完整清單。
 function saveAnnouncements(e) {
+  var a = authReq_(e, LEAVE_MANAGE_ROLES_); if (a.fail) return a.fail;
   var lock = LockService.getScriptLock();
   try { lock.waitLock(20000); } catch (e0) {}
   try {
@@ -1560,6 +1598,7 @@ function getDirectives() {
 
 // 整份覆寫宣導事項（最後寫入為準）。新圖(base64)上傳 Drive 換連結，舊圖(連結)沿用。
 function saveDirectives(e) {
+  var a = authReq_(e, LEAVE_MANAGE_ROLES_); if (a.fail) return a.fail;
   var lock = LockService.getScriptLock();
   try { lock.waitLock(20000); } catch (e0) {}
   try {
@@ -1817,6 +1856,12 @@ function isLineWebhook_(e) {
 // 處理LINE Webhook事件主體
 function handleLineWebhook_(e) {
   try {
+    // GAS 讀不到 LINE 的簽章標頭，改用網址上的暗號：指令碼屬性 LINE_WEBHOOK_KEY 有設定時，
+    // Webhook URL 要帶 ?key=同一組值，沒帶或不符一律忽略（避免偽造請假核准）
+    var hookKey = PropertiesService.getScriptProperties().getProperty('LINE_WEBHOOK_KEY');
+    if (hookKey && String((e.parameter && e.parameter.key) || '') !== hookKey) {
+      return jsonRes({status:'err', msg:'invalid key'});
+    }
     var body = JSON.parse(e.postData.contents);
 
     var expectedBotId = PropertiesService.getScriptProperties().getProperty('LINE_BOT_USER_ID');
@@ -3944,6 +3989,9 @@ function bootstrap(e) {
 function setSettings(e) {
   try {
     var d = JSON.parse(e.parameter.data || '{}');
+    // 工具權限／工具設定／施工單白名單限管理員；請假上限限隊長以上
+    var adminOnly = d.toolPerms !== undefined || d.toolsConfig !== undefined || d.workAllowedIds !== undefined;
+    var a = authReq_(e, adminOnly ? ['admin'] : ACCOUNT_EDIT_ROLES_); if (a.fail) return a.fail;
     var m = parseInt(d.leaveCapMorning, 10);
     var n = parseInt(d.leaveCapNight, 10);
     if (!isNaN(m) && m >= 0) writeSetting_(SETTING_KEY_CAP_MORNING, m);
@@ -4649,7 +4697,7 @@ function buildTomorrowPostFlex_(name, dateLabel, posts, titlePrefix) {
     footer: { type: 'box', layout: 'vertical', spacing: 'sm', paddingAll: '12px', backgroundColor: '#0A0C10',
       contents: [
         { type: 'button', style: 'primary', color: '#818CF8', height: 'sm',
-          action: { type: 'uri', label: '📋 看完整明日哨表', uri: POST_PAGE_URL } },
+          action: { type: 'uri', label: '📋 看完整明日哨表', uri: postPageUrl_() } },
         { type: 'text', text: '天鷹保全 · 祝執勤順利', color: '#6B7280', size: 'xs', align: 'center' }
       ] }
   };
@@ -4722,7 +4770,7 @@ function buildFullPostFlex_(dateLabel, early, late) {
     footer: { type: 'box', layout: 'vertical', spacing: 'sm', paddingAll: '12px', backgroundColor: '#0A0C10',
       contents: [
         { type: 'button', style: 'primary', color: '#818CF8', height: 'sm',
-          action: { type: 'uri', label: '📋 看完整哨表頁', uri: POST_PAGE_URL } },
+          action: { type: 'uri', label: '📋 看完整哨表頁', uri: postPageUrl_() } },
         { type: 'text', text: '天鷹保全 · 祝執勤順利', color: '#6B7280', size: 'xs', align: 'center' }
       ] }
   };

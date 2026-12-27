@@ -425,6 +425,8 @@ else{try{userRole=(JSON.parse(localStorage.getItem('hsh_session_user')||'{}').ro
 // 只有管理員／隊長能看到「特殊車輛設定」（比照 tool_emergency.html 的 CAN_EDIT 白名單模式）
 var CAN_MANAGE_WHITELIST=['admin','captain'];
 var canManage=CAN_MANAGE_WHITELIST.indexOf(userRole)!==-1;
+/* 車牌後端要登入通行證 */
+function plateBody(o){var t='';try{t=localStorage.getItem('hsh_auth_token')||'';}catch(e){}return JSON.stringify(Object.assign({token:t},o));}
 
 // ═══════ LIFF 整合（綁定 LINE 通知用，可選功能） ═══════
 // LIFF_ID：於 LINE Developers Console → LIFF → 新增 App 後取得
@@ -529,7 +531,7 @@ function openSettings(){
 function loadWhitelist(){
   cancelEditWhitelist();
   document.getElementById('wlList').innerHTML='<div class="wl-empty">載入中…</div>';
-  fetch(PLATE_GAS_URL,{method:'POST',body:JSON.stringify({action:'getPlateWhitelist'})})
+  fetch(PLATE_GAS_URL,{method:'POST',body:plateBody({action:'getPlateWhitelist'})})
     .then(function(r){return r.json();})
     .then(function(j){
       wlData=(j.success&&Array.isArray(j.list))?j.list:[];
@@ -604,7 +606,7 @@ function removeWhitelistRow(i){
 
 function saveWhitelist(){
   showToast('儲存中…');
-  fetch(PLATE_GAS_URL,{method:'POST',body:JSON.stringify({action:'savePlateWhitelist',empId:empId,list:wlData})})
+  fetch(PLATE_GAS_URL,{method:'POST',body:plateBody({action:'savePlateWhitelist',empId:empId,list:wlData})})
     .then(function(r){return r.json();})
     .then(function(j){
       showToast(j.success?'✅ 已儲存':('⚠️ 儲存失敗：'+(j.error||'')));
@@ -618,7 +620,7 @@ var condData=[]; // ['佈滿灰塵、長蜘蛛網', ...]
 var condEditIdx=-1;
 
 function loadConditionOptions(){
-  fetch(PLATE_GAS_URL,{method:'POST',body:JSON.stringify({action:'getConditionOptions'})})
+  fetch(PLATE_GAS_URL,{method:'POST',body:plateBody({action:'getConditionOptions'})})
     .then(function(r){return r.json();})
     .then(function(j){
       condData=(j.success&&Array.isArray(j.list))?j.list:[];
@@ -654,7 +656,7 @@ function openConditionSettings(){
   showS(6);
   cancelEditCondition();
   document.getElementById('condList').innerHTML='<div class="wl-empty">載入中…</div>';
-  fetch(PLATE_GAS_URL,{method:'POST',body:JSON.stringify({action:'getConditionOptions'})})
+  fetch(PLATE_GAS_URL,{method:'POST',body:plateBody({action:'getConditionOptions'})})
     .then(function(r){return r.json();})
     .then(function(j){
       condData=(j.success&&Array.isArray(j.list))?j.list:[];
@@ -703,7 +705,7 @@ function removeConditionRow(i){
 }
 function saveConditionOptions(){
   showToast('儲存中…');
-  fetch(PLATE_GAS_URL,{method:'POST',body:JSON.stringify({action:'saveConditionOptions',empId:empId,list:condData})})
+  fetch(PLATE_GAS_URL,{method:'POST',body:plateBody({action:'saveConditionOptions',empId:empId,list:condData})})
     .then(function(r){return r.json();})
     .then(function(j){
       showToast(j.success?'✅ 已儲存':('⚠️ 儲存失敗：'+(j.error||'')));
@@ -719,7 +721,7 @@ function openLongTermReview(){
   b.className='type-badge '+curType;
   b.innerHTML='<i class="ti '+info.icon+'"></i> '+info.label;
   document.getElementById('ltList').innerHTML='<div class="wl-empty">載入中…</div>';
-  fetch(PLATE_GAS_URL,{method:'POST',body:JSON.stringify({action:'getLongTermList',typeLabel:info.label})})
+  fetch(PLATE_GAS_URL,{method:'POST',body:plateBody({action:'getLongTermList',typeLabel:info.label})})
     .then(function(r){return r.json();})
     .then(function(j){
       if(!j.success){document.getElementById('ltList').innerHTML='<div class="wl-empty">'+escHtml(j.error||'查詢失敗')+'</div>';return;}
@@ -782,7 +784,7 @@ function runSearch(){
   _sqList.classList.add('fx-fadein');
   _sqList.innerHTML=(typeof window.fxSkeletonCards==='function')?window.fxSkeletonCards(3):'';
   document.getElementById('sqShareBtn').style.display='none';
-  fetch(PLATE_GAS_URL,{method:'POST',body:JSON.stringify(body)})
+  fetch(PLATE_GAS_URL,{method:'POST',body:plateBody(body)})
     .then(function(r){return r.json();})
     .then(function(j){
       if(!j.success){document.getElementById('sqSummary').textContent='';document.getElementById('sqResultList').innerHTML='<div class="wl-empty">'+escHtml(j.error||'查詢失敗')+'</div>';return;}
@@ -812,7 +814,7 @@ function deleteSearchResultRow(i){
   var r=sqLastRows[i];
   if(!r)return;
   if(!confirm('確定要刪除這筆登記嗎？\n'+r.time+'　'+r.type+'　'+r.plate+'\n（Sheets與Supabase兩邊都會刪除，無法復原）'))return;
-  fetch(PLATE_GAS_URL,{method:'POST',body:JSON.stringify({action:'deleteVehicleLog',time:r.time,type:r.type,plate:r.plate,operator:r.operator,id:r.id||''})})
+  fetch(PLATE_GAS_URL,{method:'POST',body:plateBody({action:'deleteVehicleLog',time:r.time,type:r.type,plate:r.plate,operator:r.operator,id:r.id||''})})
     .then(function(res){return res.json();})
     .then(function(j){
       if(j.success){
@@ -974,7 +976,7 @@ async function runOCR(job){
     job.thumbUrl=c.previewUrl;
     if(curJob===job){document.getElementById('procThumb').src=c.previewUrl;setBar(35);setLbl('AI 辨識中…');}
 
-    var res=await fetch(PLATE_GAS_URL,{method:'POST',body:JSON.stringify({action:'recognizePlate',imageBase64:c.dataUrl.split(',')[1],mimeType:'image/jpeg',type:job.type})});
+    var res=await fetch(PLATE_GAS_URL,{method:'POST',body:plateBody({action:'recognizePlate',imageBase64:c.dataUrl.split(',')[1],mimeType:'image/jpeg',type:job.type})});
     var json=await res.json();
     var plate=(json.plate||'').trim().toUpperCase();
     if(json.success && plate && plate!=='無法辨識' && plate.length>=3){
@@ -1126,7 +1128,7 @@ function doSubmit(plate){
   document.getElementById('conditionSuggestList').style.display='none';
   if(condition && condData.indexOf(condition)===-1){
     condData.push(condition);
-    fetch(PLATE_GAS_URL,{method:'POST',body:JSON.stringify({action:'addConditionOption',empId:empId,value:condition})}).catch(function(){});
+    fetch(PLATE_GAS_URL,{method:'POST',body:plateBody({action:'addConditionOption',empId:empId,value:condition})}).catch(function(){});
   }
 
   // 樂觀 UI：先進列表，後台送出
@@ -1145,7 +1147,7 @@ function doSubmit(plate){
   list.insertBefore(div,list.firstChild);
 
   // 背景送出（日期時間 = 送出當下，GAS端自動填）
-  fetch(PLATE_GAS_URL,{method:'POST',body:JSON.stringify({action:'vehicleReg',type:curType,typeLabel:typeLabel,plate:plate,operator:empName||empId||'未登入',parkLocation:parkLocation,condition:condition})})
+  fetch(PLATE_GAS_URL,{method:'POST',body:plateBody({action:'vehicleReg',type:curType,typeLabel:typeLabel,plate:plate,operator:empName||empId||'未登入',parkLocation:parkLocation,condition:condition})})
     .then(function(r){return r.json();})
     .then(function(j){
       var st=document.getElementById(itemId+'-st');
@@ -1228,7 +1230,7 @@ function saveRecentEdit(itemId,oldPlate,oldLoc){
 
   var st=document.getElementById(itemId+'-st');
   if(st) st.innerHTML='<span class="spin" style="width:12px;height:12px;border-top-color:#818CF8"></span>';
-  fetch(PLATE_GAS_URL,{method:'POST',body:JSON.stringify({action:'updatePlate',typeLabel:div.dataset.type,row:div.dataset.row,supabaseId:div.dataset.supabaseId,plate:newPlate,parkLocation:newLoc})})
+  fetch(PLATE_GAS_URL,{method:'POST',body:plateBody({action:'updatePlate',typeLabel:div.dataset.type,row:div.dataset.row,supabaseId:div.dataset.supabaseId,plate:newPlate,parkLocation:newLoc})})
     .then(function(r){return r.json();})
     .then(function(j){
       if(st) st.innerHTML=j.success?'<i class="ti ti-check"></i>':'<i class="ti ti-alert-triangle" style="color:#FB923C"></i>';

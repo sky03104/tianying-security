@@ -141,7 +141,7 @@ const REPORT_GAS_URL      = 'https://script.google.com/macros/s/AKfycbwHXlwTMmJy
 // 任何工具（index.html或任一tool_*.html）的前端有改動 → 整數+1；
 // 任何工具的後端（內嵌GAS_CODE或獨立.gs檔）有改動 → 小數+1。
 // 純視覺標示，方便比對現場看到的是不是最新版本，改完任何工具記得同步更新這裡。
-const APP_VERSION = '101.58';
+const APP_VERSION = '102.59';
 
 /* ── 每人每月請假天數上限（2026-10-02 新增）──
    全部假別合計；待審核＋已核准都算、已拒絕不算；同一天重複申請只算一次。
@@ -1232,13 +1232,15 @@ function ok(obj) {
         const canCaptain = user && ROLE_LV[user.role] >= ROLE_LV["captain"];
         const T = (msg, type = "ok") => { setToast({ msg, type }); setTimeout(() => setToast(null), 2800); };
         const ask = (msg, fn) => setCfm({ msg, fn });
+        /* 班表後端要登入通行證；寫入用的包裝順便補上 token */
+        const asBody = (o) => JSON.stringify(Object.assign({ token: getAuthToken() }, o));
         async function sync(sc = sched, sf = staff) {
             if (!asUrl || curShift === 'all') return;
             setSyncS("syncing");
             try {
                 const p = { action: "updateSchedule", shift: curShift, month: M, year: Y,
                     data: sf.map(s => ({ name: s.name, roleStr: ROLES[s.role] || '保全', shifts: Array.from({ length: DAYS }, (_, i) => { var _a; return ((_a = sc[s.id]) === null || _a === void 0 ? void 0 : _a[i + 1]) || '-'; }) })) };
-                await fetch(asUrl, { method: "POST", mode: "no-cors", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p) });
+                await fetch(asUrl, { method: "POST", mode: "no-cors", headers: { "Content-Type": "application/json" }, body: asBody(p) });
                 setSyncS("ok");
                 setTimeout(() => setSyncS("idle"), 3000);
             }
@@ -1328,7 +1330,7 @@ function ok(obj) {
             if (!asUrl) return;
             try {
                 await fetch(asUrl, { method: "POST", mode: "no-cors", headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ action: "updateStaffEmpIds", list: Object.entries(map).map(([name, empId]) => ({ name, empId })) }) });
+                    body: asBody({ action: "updateStaffEmpIds", list: Object.entries(map).map(([name, empId]) => ({ name, empId })) }) });
             } catch (e) { /* 離線：本機已更新，待下次連線時人工確認 */ }
         };
         /* 2026-08-28新增：新增/修改單一員工時改用這兩支，不要再呼叫syncStaffEmpIds
@@ -1340,7 +1342,7 @@ function ok(obj) {
             if (!asUrl) return;
             try {
                 await fetch(asUrl, { method: "POST", mode: "no-cors", headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ action: "upsertStaffEmpId", name, empId: empId || '' }) });
+                    body: asBody({ action: "upsertStaffEmpId", name, empId: empId || '' }) });
             } catch (e) { /* 離線：本機已更新，待下次連線時人工確認 */ }
         };
         const deleteStaffEmpIdRemote = async (name) => {
@@ -1350,7 +1352,7 @@ function ok(obj) {
             if (!asUrl) return;
             try {
                 await fetch(asUrl, { method: "POST", mode: "no-cors", headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ action: "deleteStaffEmpId", name }) });
+                    body: asBody({ action: "deleteStaffEmpId", name }) });
             } catch (e) { /* 離線：本機已更新，待下次連線時人工確認 */ }
         };
         /* 職務修正不能用 sync()（它讀 curShift，合併「案場班表」檢視時 curShift==='all'
@@ -1361,7 +1363,7 @@ function ok(obj) {
                 const p = { action: "updateSchedule", shift: shiftKey, month: M, year: Y,
                     data: list.map(s => ({ name: s.name, roleStr: ROLES[s.role] || '保全',
                         shifts: Array.from({ length: DAYS }, (_, i) => { var _a; return ((_a = schedMap[s.id]) === null || _a === void 0 ? void 0 : _a[i + 1]) || '-'; }) })) };
-                await fetch(asUrl, { method: "POST", mode: "no-cors", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p) });
+                await fetch(asUrl, { method: "POST", mode: "no-cors", headers: { "Content-Type": "application/json" }, body: asBody(p) });
             } catch (e) { /* 離線：本機已更新，待下次連線時人工確認 */ }
         };
         /* ── 2026-08-28新增：「員工工號對照」還是空的（第一次用）時，自動用姓名比對
@@ -1409,7 +1411,7 @@ function ok(obj) {
         const 抓班表_ = async (shKey, baseStaff, baseSched) => {
             if (!asUrl) return null;
             try {
-                const res = await fetch(asUrl + '?action=getSchedule&shift=' + shKey);
+                const res = await fetch(asUrl + '?action=getSchedule&shift=' + shKey + authQuery());
                 return 解析班表_(shKey, await res.json(), baseStaff, baseSched);
             }
             catch (e) { return null; /* 離線或讀取失敗 → 沿用本機快取 */ }
@@ -1560,7 +1562,7 @@ function ok(obj) {
            GAS 還沒部署新版（回應裡沒有 night 欄位）時，退回舊的 4 支，但改成同時發出不再一個等一個。 */
         const 開啟時一次拿齊_ = async () => {
             if (!asUrl) return null;
-            const 取 = (q) => fetch(asUrl + '?action=' + q).then(r => r.json()).catch(() => null);
+            const 取 = (q) => fetch(asUrl + '?action=' + q + authQuery()).then(r => r.json()).catch(() => null);
             const b = await 取('getScheduleBundle');
             if (b && b.success && b.night !== undefined) return b;
             const [empIds, night, morning, shiftSettings] = await Promise.all([
@@ -1715,7 +1717,7 @@ function ok(obj) {
             if (!asUrl || curShift === 'all') return;
             try {
                 await fetch(asUrl, { method: "POST", mode: "no-cors", headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ action: "deleteStaff", shift: curShift, name }) });
+                    body: asBody({ action: "deleteStaff", shift: curShift, name }) });
             } catch (e) { /* 離線：本機已刪除，待雲端下次同步時人工確認 */ }
         }
         function delSt(s) {
@@ -2202,7 +2204,7 @@ function ok(obj) {
                     fetch(asUrl, {
                         method: 'POST', mode: 'no-cors',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ action: 'updateShiftSettings', types: custom })
+                        body: asBody({ action: 'updateShiftSettings', types: custom })
                     }).catch(() => {});
                 }
                 setShiftVer(v => v + 1);
@@ -2901,7 +2903,7 @@ function App() {
         let 取消 = false;
         (async () => {
             try {
-                const res = await fetch(ACCOUNT_GAS_URL + '?action=getTomorrowPost');
+                const res = await fetch(ACCOUNT_GAS_URL + '?action=getTomorrowPost' + authQuery());
                 const d = await res.json();
                 if (取消) return;
                 if (!d || d.status !== 'ok') { setTomorrowPost({ state: 'notyet' }); return; }
@@ -3084,7 +3086,7 @@ function App() {
             const res = await fetch(ACCOUNT_GAS_URL, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: 'action=saveDirectives&data=' + encodeURIComponent(data)
+                body: 'action=saveDirectives&token=' + encodeURIComponent(getAuthToken()) + '&data=' + encodeURIComponent(data)
             });
             const d = await res.json();
             if (d && d.status === 'ok' && Array.isArray(d.rows)) {
@@ -3122,7 +3124,7 @@ function App() {
             const res = await fetch(ACCOUNT_GAS_URL, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: 'action=saveAnnouncements&data=' + encodeURIComponent(data)
+                body: 'action=saveAnnouncements&token=' + encodeURIComponent(getAuthToken()) + '&data=' + encodeURIComponent(data)
             });
             const d = await res.json();
             if (d && d.status === 'ok' && Array.isArray(d.rows)) {
@@ -3742,6 +3744,7 @@ function App() {
         try {
             const body = new FormData();
             body.append('action', 'setSettings');
+            body.append('token', getAuthToken());
             body.append('data', JSON.stringify({ toolsConfig: JSON.stringify(overrides) }));
             await fetch(ACCOUNT_GAS_URL, { method: 'POST', body });
         } catch (e) { /* 離線：本機已存，其他裝置下次讀 getSettings 時會跟著同步 */ }
@@ -3777,6 +3780,7 @@ function App() {
         try {
             const body = new FormData();
             body.append('action', 'setSettings');
+            body.append('token', getAuthToken());
             body.append('data', JSON.stringify({ leaveCapMorning: m, leaveCapNight: n, leaveCapMonthly: mo }));
             const res = await fetch(ACCOUNT_GAS_URL, { method: 'POST', body });
             const d = await res.json();
@@ -4639,6 +4643,7 @@ function App() {
                             try {
                                 const body = new FormData();
                                 body.append('action', 'setSettings');
+                                body.append('token', getAuthToken());
                                 // _known＝儲存當下系統有哪些工具，之後新增的工具才能正確判斷成「新工具」自動補預設權限
                                 body.append('data', JSON.stringify({ toolPerms: JSON.stringify(Object.assign({}, perms, { _known: TOOLS.map(t => t.id) })), workAllowedIds: workAllowedIds }));
                                 const r = await fetch(ACCOUNT_GAS_URL, { method: 'POST', body });
@@ -4667,6 +4672,7 @@ function App() {
                         try {
                             const body = new FormData();
                             body.append('action', 'setSettings');
+                            body.append('token', getAuthToken());
                             body.append('data', JSON.stringify({ toolPerms: JSON.stringify(Object.assign({}, DEFAULT_PERMS, { _known: TOOLS.map(t => t.id) })), workAllowedIds: null }));
                             await fetch(ACCOUNT_GAS_URL, { method: 'POST', body });
                         } catch (e) { }
