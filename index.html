@@ -141,7 +141,7 @@ const REPORT_GAS_URL      = 'https://script.google.com/macros/s/AKfycbwHXlwTMmJy
 // 任何工具（index.html或任一tool_*.html）的前端有改動 → 整數+1；
 // 任何工具的後端（內嵌GAS_CODE或獨立.gs檔）有改動 → 小數+1。
 // 純視覺標示，方便比對現場看到的是不是最新版本，改完任何工具記得同步更新這裡。
-const APP_VERSION = '99.57';
+const APP_VERSION = '100.57';
 
 /* ── 每人每月請假天數上限（2026-10-02 新增）──
    全部假別合計；待審核＋已核准都算、已拒絕不算；同一天重複申請只算一次。
@@ -2957,6 +2957,7 @@ function App() {
     const [editingLeave, setEditingLeave] = useState(null); // 管理員編輯請假申請中的暫存內容：{id,type,dates,reason}
     const [expandedLeaveNames, setExpandedLeaveNames] = useState(() => new Set()); // 請假紀錄依人摺疊：已展開的工號集合
     const [leaveSearchDate, setLeaveSearchDate] = useState(''); // 「所有申請」查某天有誰請假，格式 yyyy-mm-dd
+    const [leaveMonth, setLeaveMonth] = useState(null); // 「所有申請」月份篩選：null＝尚未選（預設本月）、'all'＝全部、'yyyy-mm'
     const [pendingReports, setPendingReports] = useState([]);   // 事故報告清單（主管待審卡片）
     const [pendingFeedback, setPendingFeedback] = useState([]); // 匿名表揚/檢舉清單（主管待審卡片）
     const [leaveForm, setLeaveForm] = useState({
@@ -5304,9 +5305,29 @@ function App() {
                             myReqs.map(renderReqCard)));
                     }
                     // 查某天有誰請假：只要那天在 req.dates 裡就算命中
+                    // 月份分類：依「請假日期」分，跨月的單兩個月都會出現；日期格式先經 fmtLeaveDate 統一（台北時區）
+                    const monthsOf = (r) => [...new Set((r.dates && r.dates.length ? r.dates : [r.startDate]).map(d => {
+                        const m = /^(\d{4})\/(\d{1,2})\//.exec(fmtLeaveDate(d));
+                        return m ? `${m[1]}-${m[2].padStart(2, '0')}` : '';
+                    }).filter(Boolean))];
+                    const monthStats = new Map(); // 月份 → {total, pending}
+                    myReqs.forEach(r => monthsOf(r).forEach(k => {
+                        const s = monthStats.get(k) || { total: 0, pending: 0 };
+                        s.total++;
+                        if (r.status === 'pending') s.pending++;
+                        monthStats.set(k, s);
+                    }));
+                    const monthKeys = [...monthStats.keys()].sort();
+                    const nowMonth = /^(\d{4})\/(\d{1,2})\//.exec(fmtLeaveDate(new Date()));
+                    const thisKey = nowMonth ? `${nowMonth[1]}-${nowMonth[2].padStart(2, '0')}` : '';
+                    // 選到的月份已經沒有資料（例如刪光了）就退回預設：本月有資料用本月，否則全部
+                    const activeMonth = leaveMonth === 'all' || monthStats.has(leaveMonth) ? leaveMonth
+                        : (monthStats.has(thisKey) ? thisKey : 'all');
+                    const monthLabel = (k) => k.slice(0, 4) === thisKey.slice(0, 4) ? `${Number(k.slice(5))}月` : `${k.slice(0, 4)}/${Number(k.slice(5))}月`;
+                    // 查某天時跨月份找全部
                     const filteredReqs = leaveSearchDate
                         ? myReqs.filter(r => (r.dates || []).includes(leaveSearchDate))
-                        : myReqs;
+                        : activeMonth === 'all' ? myReqs : myReqs.filter(r => monthsOf(r).includes(activeMonth));
                     // 主管視角：依姓名（工號）摺疊分組，組內展開後依最新排序（沿用上方 myReqs 已排序結果）
                     const leaveGroupsMap = new Map();
                     filteredReqs.forEach(r => {
@@ -5321,6 +5342,20 @@ function App() {
                         return (Number(b.items[0].id) || 0) - (Number(a.items[0].id) || 0);
                     });
                     return (React.createElement("div", null,
+                        monthKeys.length > 0 && (React.createElement("div", { className: "ty-leave-months", style: { display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 } },
+                            ['all', ...monthKeys].map(k => {
+                                const on = !leaveSearchDate && activeMonth === k;
+                                const pend = k === 'all' ? 0 : monthStats.get(k).pending;
+                                return React.createElement("button", { key: k, type: "button", "aria-pressed": on,
+                                    onClick: () => { setLeaveMonth(k); setLeaveSearchDate(''); },
+                                    style: { minHeight: 40, padding: '6px 14px', borderRadius: 20, fontSize: 14, fontWeight: 700, cursor: 'pointer',
+                                        fontFamily: "'Microsoft JhengHei',sans-serif",
+                                        background: on ? 'rgba(212,168,0,.2)' : 'rgba(255,255,255,.05)',
+                                        border: on ? '1px solid #D4A800' : '1px solid rgba(255,255,255,.14)',
+                                        color: on ? '#FFD700' : 'var(--muted)' } },
+                                    k === 'all' ? '全部' : monthLabel(k),
+                                    pend > 0 && React.createElement("span", { style: { marginLeft: 6, fontSize: 12, color: '#FBBF24' } }, `⏳${pend}`));
+                            }))),
                         React.createElement("div", { style: { fontSize: 13, fontWeight: 700, color: 'var(--muted)',
                                 letterSpacing: 1, marginBottom: 10, textTransform: 'uppercase' } }, `📋 所有申請（${filteredReqs.length} 筆．${leaveGroups.length} 人）`),
                         React.createElement("div", { style: { display: 'flex', gap: 8, marginBottom: 12 } },
