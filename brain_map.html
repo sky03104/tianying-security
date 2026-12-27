@@ -1490,7 +1490,7 @@ function spawnActionRunner(tool, role, locationNodeId, onComplete) {
 
 async function fetchActiveUsers() {
   try {
-    const res = await fetch(`${WORKFLOW_GAS_URL}?mode=getActive`);
+    const res = await fetch(`${WORKFLOW_GAS_URL}?mode=getActive&token=${encodeURIComponent(localStorage.getItem('hsh_auth_token') || '')}`);
     const data = await res.json();
     if (data.status !== 'ok' || !data.data) return;
     const users = data.data.users || [], events = data.data.events || [];
@@ -1780,7 +1780,7 @@ function showUserMenu(u, px, py) {
     if (!confirm('確定要強制登出「' + u.name + '」（工號 ' + u.empId + '）？\n對方 APP 最慢 1 分鐘內會被登出。')) return;
     try {
       const res = await fetch(WORKFLOW_GAS_URL, { method: 'POST', body: JSON.stringify({
-        action: 'forceLogout', targetEmpId: u.empId, targetName: u.name,
+        action: 'forceLogout', token: localStorage.getItem('hsh_auth_token') || '', targetEmpId: u.empId, targetName: u.name,
         operatorEmpId: SESSION_USER.empId, operatorName: SESSION_USER.name || SESSION_USER.empId,
       }) });
       const d = await res.json();

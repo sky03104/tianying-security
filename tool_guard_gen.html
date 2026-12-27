@@ -135,7 +135,7 @@ async function callGuardGas(action, data) {
   try {
     const res = await fetch(GUARD_GEN_GAS_URL, {
       method: 'POST',
-      body: JSON.stringify(Object.assign({ action, empId: EMP_ID }, data || {}))
+      body: JSON.stringify(Object.assign({ action, empId: EMP_ID, token: localStorage.getItem('hsh_auth_token') || '' }, data || {}))
     });
     const txt = await res.text();
     try { return JSON.parse(txt); } catch (e) { return { status: 'error', msg: '回應格式錯誤：' + txt.slice(0, 120) }; }
@@ -1227,7 +1227,7 @@ function GenerateTab({ postConfig, cfgReady }) {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
       body: JSON.stringify({
-        action: 'guardUpload', empId: EMP_ID,
+        action: 'guardUpload', empId: EMP_ID, token: localStorage.getItem('hsh_auth_token') || '',
         targetSheet, year: result.year, month: result.month, day: result.day, weekday: result.weekday,
         rows: result.rows
       })
@@ -1309,7 +1309,7 @@ function GenerateTab({ postConfig, cfgReady }) {
       const r = await fetch(GD_UPLOAD_GAS_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain' },
-        body: JSON.stringify({ action: 'guardUpload', empId: EMP_ID, year: day.year, month: day.month, day: day.day, weekday: day.weekday, rows: day.rows })
+        body: JSON.stringify({ action: 'guardUpload', empId: EMP_ID, token: localStorage.getItem('hsh_auth_token') || '', year: day.year, month: day.month, day: day.day, weekday: day.weekday, rows: day.rows })
       }).then(x => x.json()).catch(e => ({ success: false, error: e.message }));
       if (r.success) { ok++; uploaded[day.dateLabel] = { ok: true, text: r.targetSheet || '已上傳' }; }
       else uploaded[day.dateLabel] = { ok: false, text: r.error || '上傳失敗' };

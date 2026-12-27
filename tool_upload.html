@@ -1031,9 +1031,9 @@ async function checkLeaveConflicts_(mainData, monthNum, year){
   if(!(monthNum>=1&&monthNum<=12))return []; // 月份讀不到就不比對，避免誤判
   let list;
   try{
-    const res=await fetch(ACCOUNT_GAS_URL+'?action=getLeaveRequests');
+    const res=await fetch(ACCOUNT_GAS_URL+'?action=getLeaveRequests&token='+encodeURIComponent(localStorage.getItem('hsh_auth_token')||''));
     const j=await res.json();
-    if(j.status!=='ok'||!Array.isArray(j.list))return [];
+    if(j.status!=='ok'||!Array.isArray(j.list)){schLog('info','⚠️ 請假比對略過：'+(j.msg||'讀不到請假清單')+'（請從主控台登入後進來）');return [];}
     list=j.list;
   }catch(e){
     schLog('info','⚠️ 請假比對略過：連不上請假清單（'+(e&&e.message?e.message:e)+'）');
@@ -1145,11 +1145,11 @@ async function schStartUpdate(){
   const btn=document.getElementById('sch-btn-update');btn.disabled=true;
   schSetProgress(10,'上傳 Excel 到 Google 雲端硬碟…');schLog('info','上傳檔案中…');
   try{
-    const upRes=await fetch(url,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({action:'upload',fileData:schFileB64,fileName:schFile.name}),redirect:'follow'});
+    const upRes=await fetch(url,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({action:'upload',token:localStorage.getItem('hsh_auth_token') || '',fileData:schFileB64,fileName:schFile.name}),redirect:'follow'});
     const upText=await upRes.text();let upData;try{upData=JSON.parse(upText);}catch(ex){throw new Error('上傳回應格式錯誤：'+upText.slice(0,80));}
     if(!upData.success)throw new Error(upData.error||'上傳失敗');
     schFileId=upData.fileId;schLog('ok','上傳完成');schSetProgress(40,'正在讀取格式並更新線上班表…');
-    const updRes=await fetch(url,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({action:'update',fileId:schFileId,shift:schShift,srcSheet:schSrcSheetName,year:(new Date()).getFullYear()}),redirect:'follow'});
+    const updRes=await fetch(url,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({action:'update',token:localStorage.getItem('hsh_auth_token') || '',fileId:schFileId,shift:schShift,srcSheet:schSrcSheetName,year:(new Date()).getFullYear()}),redirect:'follow'});
     const updText=await updRes.text();let updData;try{updData=JSON.parse(updText);}catch(ex){throw new Error('更新回應格式錯誤：'+updText.slice(0,80));}
     if(!updData.success)throw new Error(updData.error||'更新失敗');
     schSetProgress(100,'更新完成！');schSetStep(3);schLog('ok',SCH_SHIFTS[schShift].label+'線上班表更新完成！');
@@ -1463,7 +1463,7 @@ function gdRosterHasIssue(o){return !!(o&&(o.offDuty.length||o.shiftMismatch.len
 async function gdRosterCall(action,data){
   let emp='upload';
   try{const u=JSON.parse(localStorage.getItem('hsh_session_user')||'{}');if(u&&u.empId)emp=String(u.empId);}catch(e){}
-  const res=await fetch(GD_ROSTER_URL,{method:'POST',body:JSON.stringify(Object.assign({action:action,empId:emp},data||{}))});
+  const res=await fetch(GD_ROSTER_URL,{method:'POST',body:JSON.stringify(Object.assign({action:action,empId:emp,token:localStorage.getItem('hsh_auth_token') || ''},data||{}))});
   return JSON.parse(await res.text());
 }
 let gdRosterPending=null;
@@ -1544,6 +1544,7 @@ async function gdStartUpload(){
         headers:{'Content-Type':'text/plain'},
         body:JSON.stringify({
           action:'guardUpload',
+          token:localStorage.getItem('hsh_auth_token') || '',
           targetSheet:q.label, // 新版 GAS 依日期自己判斷，這個只是參考
           year:d.year, month:d.month, day:d.day, weekday:d.weekday,
           isHoliday:false, // GAS 端會再查詢假日 API
@@ -1594,7 +1595,7 @@ async function gdStartUpload(){
 async function gdPost(body){
   const url=document.getElementById('gd-webapp-url').value.trim();
   if(!url||!url.startsWith('https://script.google.com'))throw new Error('請先設定 Web App 網址');
-  const res=await fetch(url,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify(body),redirect:'follow'});
+  const res=await fetch(url,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify(Object.assign({token:localStorage.getItem('hsh_auth_token') || ''},body)),redirect:'follow'});
   const data=JSON.parse(await res.text());
   if(!data.success)throw new Error(data.error||'未知錯誤');
   return data;

@@ -225,7 +225,9 @@ function loadPost(){
   }
   $('tb-date').style.opacity = cached ? '.55' : '1'; // 背景更新中：日期淡一點
   if(GAS_URL==='GAS_URL_PH'){ $('error-msg').textContent='系統尚未設定 GAS 網址，請聯絡管理員。'; showState('error'); return; }
-  fetch(GAS_URL + '?action=' + VIEW_INFO[view].action)
+  fetch(GAS_URL + '?action=' + VIEW_INFO[view].action +
+    '&token=' + encodeURIComponent(localStorage.getItem('hsh_auth_token') || '') +
+    '&k=' + encodeURIComponent(new URLSearchParams(location.search).get('k') || ''))
     .then(function(r){ return r.json(); })
     .then(function(res){
       if (view !== currentView) return; // 切換分頁時，忽略舊分頁的回應

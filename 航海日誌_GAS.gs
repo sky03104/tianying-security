@@ -75,7 +75,12 @@ function doPost(e) {
     const action = payload.action;
 
     if (action === 'logTask')     return handleLogTask(payload);
-    if (action === 'forceLogout') return handleForceLogout(payload);
+    if (action === 'forceLogout') {
+      var deny = authGate_(e, payload, AUTH_CAPTAIN_UP_); if (deny) return deny;
+      payload.operatorEmpId = AUTH_USER_.empId;   // 操作者以登入身分為準
+      payload.operatorName  = AUTH_USER_.name;
+      return handleForceLogout(payload);
+    }
 
     return respond('error', '未知 action', null);
   } catch (err) {
@@ -137,8 +142,9 @@ function doGet(e) {
   try {
     const mode = e.parameter.mode || 'recent';
 
+    if (mode === 'checkKick') return handleCheckKick(e);   // 只回是否要登出，不含個資
+    var deny = authGate_(e, null); if (deny) return deny;
     if (mode === 'getActive') return handleGetActive(e);
-    if (mode === 'checkKick') return handleCheckKick(e);
 
     // ── 舊有 recent / nodeId / role 查詢 ──
     const records = readRecentRows_(600);
@@ -330,4 +336,49 @@ function testForceLogoutAndKick() {
   const e2 = { parameter: { mode: 'checkKick', empId: '12345' } };
   Logger.log(doGet(e2).getContent()); // 第一次 kicked:true
   Logger.log(doGet(e2).getContent()); // 第二次 kicked:false（一次性）
+}
+
+// ════════════════════════════════════════════════════════════
+// 【登入檢查】（2026-12-27 資安修補第二批）
+// 通行證交給天鷹保全主 App 驗證，通過的結果快取 5 分鐘。
+// ════════════════════════════════════════════════════════════
+var AUTH_MAIN_URL_ = 'https://script.google.com/macros/s/AKfycbxEVBHseDpLWiWe4d8kLcCHbVFiKAK9wyoLwqNkt59PS4vPCY9QfG0_wiDJf2coO3zMcg/exec';
+var AUTH_LEADER_UP_  = ['leader', 'vicecaptain', 'captain', 'executive', 'admin'];
+var AUTH_CAPTAIN_UP_ = ['captain', 'executive', 'admin'];
+var AUTH_USER_ = null;   // 通過檢查後的使用者
+
+// 回傳 null＝通過；否則回傳要直接送回前端的錯誤回應
+function authGate_(e, payload, roles) {
+  var token = String((payload && payload.token) || (e && e.parameter && e.parameter.token) || '');
+  var code = 'INVALID', user = null;
+  if (token) {
+    var cache = CacheService.getScriptCache();
+    var key = 'auth_' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, token));
+    var hit = cache.get(key);
+    if (hit) user = JSON.parse(hit);
+    for (var i = 0; !user && i < 2; i++) {
+      try {
+        var d = JSON.parse(UrlFetchApp.fetch(AUTH_MAIN_URL_, { method: 'post', muteHttpExceptions: true,
+          payload: { action: 'verifySession', data: JSON.stringify({ token: token }) } }).getContentText());
+        if (d.status === 'ok' && d.user) { user = d.user; cache.put(key, JSON.stringify(user), 300); }
+        else if (d.code === 'INVALID') { code = 'INVALID'; break; }
+        else code = 'SERVER';
+      } catch (err) { code = 'SERVER'; }
+    }
+  }
+  AUTH_USER_ = user;
+  var msg = '';
+  if (!user) {
+    msg = code === 'SERVER' ? '伺服器暫時忙碌，無法確認登入狀態，請稍後再試' : '登入已失效，請回天鷹保全 App 重新登入';
+  } else if (roles && roles.indexOf(user.role) === -1) {
+    code = 'ROLE'; msg = '權限不足';
+  }
+  if (!msg) return null;
+  return ContentService.createTextOutput(JSON.stringify({ status: 'error', success: false, ok: false, code: code, msg: msg, message: msg, error: msg }))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+// 部署前在編輯器手動執行一次，授權「連線到外部服務」
+function 授權外部連線() {
+  UrlFetchApp.fetch(AUTH_MAIN_URL_, { muteHttpExceptions: true });
 }

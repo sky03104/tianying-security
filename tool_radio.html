@@ -290,7 +290,7 @@ async function api(action, data){
 }
 async function loadEmployees(){
   try {
-    var res = await fetch(ACCOUNT_GAS_URL + '?action=getApprovedUsers');
+    var res = await fetch(ACCOUNT_GAS_URL + '?action=getApprovedUsers&token=' + encodeURIComponent(localStorage.getItem('hsh_auth_token') || ''));
     var d = await res.json();
     if(d && d.status === 'ok' && d.users) S.employees = d.users;
   } catch(e){ /* 拿不到就留空，改用手打姓名，不擋其他功能 */ }

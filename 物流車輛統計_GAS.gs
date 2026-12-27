@@ -59,6 +59,7 @@ function supabaseRequestAll_(path) {
 
 function doPost(e) {
   try {
+    var deny = authGate_(e, null); if (deny) return deny;
     var action = e.parameter.action || '';
     if (action === 'add')            return addRecord(e);
     if (action === 'update')         return updateRecord(e);
@@ -75,6 +76,7 @@ function doPost(e) {
 
 function doGet(e) {
   try {
+    if (e && e.parameter && e.parameter.action) { var deny = authGate_(e, null); if (deny) return deny; }
     var action = (e && e.parameter) ? (e.parameter.action || '') : '';
     if (action === 'getDay')       return getDay(e);
     if (action === 'getMonth')     return getMonth(e);
@@ -494,4 +496,49 @@ function 設定每月月報觸發器() {
   });
   ScriptApp.newTrigger('每月寄送月報').timeBased().onMonthDay(1).atHour(7).create();
   console.log('已設定：每月 1 號 07:00 寄上個月物流月報（收件人：指令碼屬性 ' + MONTHLY_MAIL_PROP_ + '）');
+}
+
+// ════════════════════════════════════════════════════════════
+// 【登入檢查】（2026-12-27 資安修補第二批）
+// 通行證交給天鷹保全主 App 驗證，通過的結果快取 5 分鐘。
+// ════════════════════════════════════════════════════════════
+var AUTH_MAIN_URL_ = 'https://script.google.com/macros/s/AKfycbxEVBHseDpLWiWe4d8kLcCHbVFiKAK9wyoLwqNkt59PS4vPCY9QfG0_wiDJf2coO3zMcg/exec';
+var AUTH_LEADER_UP_  = ['leader', 'vicecaptain', 'captain', 'executive', 'admin'];
+var AUTH_CAPTAIN_UP_ = ['captain', 'executive', 'admin'];
+var AUTH_USER_ = null;   // 通過檢查後的使用者
+
+// 回傳 null＝通過；否則回傳要直接送回前端的錯誤回應
+function authGate_(e, payload, roles) {
+  var token = String((payload && payload.token) || (e && e.parameter && e.parameter.token) || '');
+  var code = 'INVALID', user = null;
+  if (token) {
+    var cache = CacheService.getScriptCache();
+    var key = 'auth_' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, token));
+    var hit = cache.get(key);
+    if (hit) user = JSON.parse(hit);
+    for (var i = 0; !user && i < 2; i++) {
+      try {
+        var d = JSON.parse(UrlFetchApp.fetch(AUTH_MAIN_URL_, { method: 'post', muteHttpExceptions: true,
+          payload: { action: 'verifySession', data: JSON.stringify({ token: token }) } }).getContentText());
+        if (d.status === 'ok' && d.user) { user = d.user; cache.put(key, JSON.stringify(user), 300); }
+        else if (d.code === 'INVALID') { code = 'INVALID'; break; }
+        else code = 'SERVER';
+      } catch (err) { code = 'SERVER'; }
+    }
+  }
+  AUTH_USER_ = user;
+  var msg = '';
+  if (!user) {
+    msg = code === 'SERVER' ? '伺服器暫時忙碌，無法確認登入狀態，請稍後再試' : '登入已失效，請回天鷹保全 App 重新登入';
+  } else if (roles && roles.indexOf(user.role) === -1) {
+    code = 'ROLE'; msg = '權限不足';
+  }
+  if (!msg) return null;
+  return ContentService.createTextOutput(JSON.stringify({ status: 'error', success: false, ok: false, code: code, msg: msg, message: msg, error: msg }))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+// 部署前在編輯器手動執行一次，授權「連線到外部服務」
+function 授權外部連線() {
+  UrlFetchApp.fetch(AUTH_MAIN_URL_, { muteHttpExceptions: true });
 }

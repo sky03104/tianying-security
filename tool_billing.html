@@ -1415,7 +1415,7 @@ function App() {
       const 期望 = 民國年 + 1911 + '/' + String(月).padStart(2, '0');
       const 資料 = {};
       for (const shift of ['morning', 'night']) {
-        const res = await fetch(SCHEDULE_GAS_URL + '?action=getScheduleByMonth&shift='
+        const res = await fetch(SCHEDULE_GAS_URL + '?token=' + encodeURIComponent(取通行證()) + '&action=getScheduleByMonth&shift='
           + shift + '&ym=' + encodeURIComponent(期望));
         const d = await res.json();
         if (!d.success) {
