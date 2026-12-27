@@ -344,7 +344,7 @@ function loadSettings(){
 
 // 從 GAS 抓所有請假申請，分早晚班統計每日人數（排除 rejected）
 function loadLeaveCounts(){
-  var url = GAS_URL + '?action=getLeaveRequests';
+  var url = GAS_URL + '?action=getLeaveRequests&leaveToken=' + encodeURIComponent(ME.leaveToken || '');
   return fetch(url).then(function(r){ return r.json(); }).then(function(d){
     dayCount = { '早班':{}, '晚班':{} };
     myTaken = {};
@@ -490,7 +490,7 @@ function submitLeave(){
   var btn = $('btn-submit');
   btn.disabled = true; btn.textContent = '送出中…';
 
-  var url = GAS_URL + '?action=submitLeave&data=' + encodeURIComponent(JSON.stringify(req));
+  var url = GAS_URL + '?action=submitLeave&leaveToken=' + encodeURIComponent(ME.leaveToken || '') + '&data=' + encodeURIComponent(JSON.stringify(req));
   fetch(url, { method:'POST' })
     .then(function(r){ return r.json(); })
     .then(function(res){
@@ -511,7 +511,8 @@ function submitLeave(){
 
 /* ── 身份驗證：反查綁定工號 ── */
 function resolveEmp(userId){
-  var url = GAS_URL + '?action=resolveEmp&userId=' + encodeURIComponent(userId);
+  var url = GAS_URL + '?action=resolveEmp&userId=' + encodeURIComponent(userId) +
+    '&accessToken=' + encodeURIComponent(liff.getAccessToken() || '');
   return fetch(url).then(function(r){ return r.json(); });
 }
 
@@ -573,6 +574,7 @@ async function main(){
       ME.name = res.name || '';
       ME.dept = res.dept || '';
       ME.shift = res.shift;
+      ME.leaveToken = res.leaveToken || '';
       bootForm();
     } else {
       showState('unbound');

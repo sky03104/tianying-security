@@ -137,7 +137,6 @@ function doPost(e) {
     if (action === 'updateUser')         return updateUser(e);
     if (action === 'deleteUser')         return deleteUser(e);
 
-    if (action === 'bindLine')           return bindLine(e);
     if (action === 'unbindLine')         return unbindLine(e);
     if (action === 'generateLineCode')   return generateLineCode(e);
 
@@ -169,14 +168,14 @@ function doGet(e) {
   try {
     var action = (e && e.parameter) ? (e.parameter.action || '') : '';
 
-    if (action === 'getApplications')   return getApplications();
-    if (action === 'getApprovedUsers')  return getApprovedUsers();
-    if (action === 'getLeaveRequests')  return getLeaveRequests();
+    if (action === 'getApplications')   return routeGetApplications_(e);
+    if (action === 'getApprovedUsers')  return routeGetApprovedUsers_(e);
+    if (action === 'getLeaveRequests')  return routeGetLeaveRequests_(e);
 
-    if (action === 'getUserDB')         return getUserDB();
+    if (action === 'getUserDB')         return routeGetUserDB_(e);
 
     if (action === 'getLineBinding')    return getLineBinding(e);
-    if (action === 'getLineBindings')   return getLineBindings();
+    if (action === 'getLineBindings')   return routeGetLineBindings_(e);
 
     if (action === 'getAnnouncements')  return getAnnouncements();
 
@@ -184,7 +183,7 @@ function doGet(e) {
 
     if (action === 'getSettings')       return getSettings();
 
-    if (action === 'bootstrap')         return bootstrap();
+    if (action === 'bootstrap')         return bootstrap(e);
 
     if (action === 'resolveEmp')        return resolveEmp(e);
     if (action === 'previewTomorrowPost') return previewTomorrowPost(e);
@@ -294,6 +293,86 @@ function accountTouchError_(actor, targetRole, newRole) {
   if (newRole !== undefined && accountRank_(newRole) > accountRank_(actor.role)) return '不能把帳號設成比自己高的職級';
   return '';
 }
+// ════════════════════════════════════════════════════════════
+// 【讀寫權限】（2026-12-27 資安修補第一批）
+// 帳號名單、請假、LINE 綁定原本不用登入就能讀寫。改成一律驗通行證，
+// 身分與角色以通行證查到的帳號為準，不再相信前端自己帶的工號。
+// ════════════════════════════════════════════════════════════
+var LINE_LOGIN_CHANNEL_ID_ = '2010392723';   // LINE 請假 LIFF 所屬的 Login Channel（LIFF_ID 前段）
+var LEAVE_TOKEN_TTL_MS_ = 60 * 60 * 1000;    // LINE 請假專用通行證：1 小時
+
+function authReq_(e, roles) {
+  var token = String((e && e.parameter && e.parameter.token) || '');
+  if (!token && e && e.parameter && e.parameter.data) {
+    try { token = String(JSON.parse(e.parameter.data).token || ''); } catch (x) {}
+  }
+  var u;
+  try { u = verifyTokenCore_(token); }
+  catch (err) { return { fail: jsonRes({status:'err', code:'SERVER', msg:'伺服器暫時忙碌，無法確認登入狀態，請稍後再試'}) }; }
+  if (!u) return { fail: jsonRes({status:'err', code:'INVALID', msg:'登入已失效，請重新登入後再操作'}) };
+  if (roles && roles.indexOf(u.role) === -1) return { fail: jsonRes({status:'err', code:'ROLE', msg:'權限不足'}) };
+  return { user: u };
+}
+
+// LINE 請假專用通行證：只能查請假與送出自己的請假，拿不到其他任何功能
+// （內容是三段，verifyTokenCore_ 只認兩段，所以不能拿去當一般登入用）
+function issueLeaveToken_(empId) {
+  var payload = String(empId) + '|' + (new Date().getTime() + LEAVE_TOKEN_TTL_MS_) + '|leave';
+  return Utilities.base64EncodeWebSafe(payload) + '.' + signPayload_(payload);
+}
+function verifyLeaveToken_(token) {
+  var parts = String(token || '').split('.');
+  if (parts.length !== 2) return null;
+  var payload;
+  try { payload = Utilities.newBlob(Utilities.base64DecodeWebSafe(parts[0])).getDataAsString(); }
+  catch (e) { return null; }
+  if (signPayload_(payload) !== parts[1]) return null;
+  var seg = payload.split('|');
+  if (seg.length !== 3 || seg[2] !== 'leave' || new Date().getTime() > Number(seg[1])) return null;
+  var rec = authUserCached_(seg[0]);
+  if (!rec || rec.status === 'inactive') return null;
+  return { empId: seg[0], name: rec.name, role: 'leaveOnly', dept: rec.dept, shift: rec.shift };
+}
+// 請假功能接受一般通行證或 LINE 請假通行證
+function authLeave_(e) {
+  var token = String((e && e.parameter && e.parameter.leaveToken) || '');
+  if (!token) return authReq_(e);
+  var u;
+  try { u = verifyLeaveToken_(token); }
+  catch (err) { return { fail: jsonRes({status:'err', code:'SERVER', msg:'伺服器暫時忙碌，請稍後再試'}) }; }
+  return u ? { user: u } : { fail: jsonRes({status:'err', code:'INVALID', msg:'頁面已過期，請回 LINE 重新開啟'}) };
+}
+// 由 LIFF 的 access token 向 LINE 查出 userId（不能只相信前端自己報的 userId）
+function lineUserIdFromAccessToken_(accessToken) {
+  if (!accessToken) return '';
+  var v = UrlFetchApp.fetch('https://api.line.me/oauth2/v2.1/verify?access_token=' + encodeURIComponent(accessToken), {muteHttpExceptions:true});
+  if (v.getResponseCode() !== 200 || String(JSON.parse(v.getContentText()).client_id) !== LINE_LOGIN_CHANNEL_ID_) return '';
+  var p = UrlFetchApp.fetch('https://api.line.me/v2/profile', {headers:{Authorization:'Bearer ' + accessToken}, muteHttpExceptions:true});
+  return p.getResponseCode() === 200 ? String(JSON.parse(p.getContentText()).userId || '') : '';
+}
+
+function routeGetUserDB_(e) {
+  var a = authReq_(e); if (a.fail) return a.fail;
+  // 「誰還在用預設密碼」只給看得到帳號審核的人
+  return getUserDB(ACCOUNT_REVIEW_ROLES_.indexOf(a.user.role) !== -1);
+}
+function routeGetApprovedUsers_(e) {
+  var a = authReq_(e); if (a.fail) return a.fail;
+  return getApprovedUsers(ACCOUNT_REVIEW_ROLES_.indexOf(a.user.role) !== -1);
+}
+function routeGetApplications_(e) {
+  var a = authReq_(e, ACCOUNT_REVIEW_ROLES_); if (a.fail) return a.fail;
+  return getApplications();
+}
+function routeGetLeaveRequests_(e) {
+  var a = authLeave_(e); if (a.fail) return a.fail;
+  return getLeaveRequests(a.user);
+}
+function routeGetLineBindings_(e) {
+  var a = authReq_(e, ACCOUNT_REVIEW_ROLES_); if (a.fail) return a.fail;
+  return getLineBindings();
+}
+
 // 從 data JSON 或表單參數取 token（兩種前端送法都收）
 function accountToken_(e, d) {
   return String((d && d.token) || (e && e.parameter && e.parameter.token) || '');
@@ -345,7 +424,7 @@ function reviewApplication(e) {
   }
 }
 
-function getApprovedUsers() {
+function getApprovedUsers(showPwFlag) {
   try {
     var sh = getUserDbSheet_();
     var shiftIdx = colIndexByName_(sh, '班別');
@@ -367,7 +446,7 @@ function getApprovedUsers() {
         dept: String(data[r][4]),
         role: String(data[r][3]),
         // 2026-07-26：不再回傳密碼（本 action 前端已改用 getUserDB，保留僅為相容）
-        isDefaultPw: (String(data[r][2]) === DEFAULT_PW_),
+        isDefaultPw: showPwFlag ? (String(data[r][2]) === DEFAULT_PW_) : undefined,
         status: 'active',
         shift: shift
       };
@@ -444,7 +523,11 @@ function getShiftByEmpId_(empId) {
 function submitLeave(e) {
   try {
     var d = JSON.parse(e.parameter.data);
+    var a = authLeave_(e); if (a.fail) return a.fail;
     if (!d.empId || !d.name) return jsonRes({status:'err', msg:'申請資料不完整'});
+    if (String(d.empId) !== String(a.user.empId)) return jsonRes({status:'err', code:'ROLE', msg:'只能送出自己的請假申請'});
+    d.name = a.user.name;
+    delete d.token;
     var sh = getLeaveSheet();
 
     // ★ 每人每月請假天數上限（2026-10-02）：前端會先擋，但前端名單可能是舊的
@@ -551,7 +634,7 @@ function leaveRowWanted_(datesRaw, endRaw, status, cutoff) {
   return false;
 }
 
-function getLeaveRequests() {
+function getLeaveRequests(viewer) {
   try {
     var sh = getLeaveSheet();
     var shiftIdx = colIndexByName_(sh, '班別');  // 班別欄索引（容錯順序）
@@ -598,7 +681,8 @@ function getLeaveRequests() {
         startDate: normDate_(data[r][6]),
         endDate: normDate_(data[r][7]),
         days: data[r][8],
-        reason: data[r][9],
+        // 請假原因只有本人和帶班以上看得到
+        reason: (viewer && (LEAVE_MANAGE_ROLES_.indexOf(viewer.role) !== -1 || String(data[r][1]) === String(viewer.empId))) ? data[r][9] : '',
         status: data[r][10],
         appliedAt: normDate_(data[r][11]),
         shift: shift
@@ -612,6 +696,7 @@ function getLeaveRequests() {
 
 function updateLeaveStatus(e) {
   try {
+    var a = authReq_(e, LEAVE_MANAGE_ROLES_); if (a.fail) return a.fail;
     var id = String(e.parameter.id);
     var decision = String(e.parameter.decision);
     if (decision !== 'approved' && decision !== 'rejected') {
@@ -647,27 +732,13 @@ function updateLeaveStatus(e) {
 // updateLeaveStatus（只改狀態、可逆）風險高一級，前端 isManager 只是畫面
 // 擋，後端網址本身是明碼公開的，一定要在後端也驗證身分，不能只信前端。
 var LEAVE_MANAGE_ROLES_ = ['leader', 'vicecaptain', 'captain', 'executive', 'admin'];
-function isLeaveManager_(empId) {
-  try {
-    var sh = getUserDbSheet_();
-    var data = sh.getDataRange().getValues();
-    for (var r = 1; r < data.length; r++) {
-      if (String(data[r][0]) === String(empId)) {
-        return LEAVE_MANAGE_ROLES_.indexOf(String(data[r][3])) !== -1;
-      }
-    }
-    return false;
-  } catch (err) {
-    return false;
-  }
-}
 
 // 修改已存在的請假申請（管理員用，不管目前是待審/已核准/已拒絕都能改）
 // 只改內容（假別/日期/原因），不動「狀態」欄——改完狀態維持原樣，
 // 因為會用到這功能的都是已有核准權限的管理員，不強制打回待審重審。
 function updateLeaveRequest(e) {
   try {
-    if (!isLeaveManager_(e.parameter.operatorEmpId)) return jsonRes({status:'err', msg:'無權限：僅限帶班以上人員操作'});
+    var a = authReq_(e, LEAVE_MANAGE_ROLES_); if (a.fail) return a.fail;
     var id = String(e.parameter.id);
     var type = String(e.parameter.type || '');
     if (!type) return jsonRes({status:'err', msg:'假別不可為空'});
@@ -717,7 +788,7 @@ function updateLeaveRequest(e) {
 // 這個才是真正會動到試算表資料的版本
 function deleteLeaveRequest(e) {
   try {
-    if (!isLeaveManager_(e.parameter.operatorEmpId)) return jsonRes({status:'err', msg:'無權限：僅限帶班以上人員操作'});
+    var a = authReq_(e, LEAVE_MANAGE_ROLES_); if (a.fail) return a.fail;
     var id = String(e.parameter.id);
     var sh = getLeaveSheet();
     var data = sh.getDataRange().getValues();
@@ -793,7 +864,7 @@ function getUserDbSheet_() {
   return sh;
 }
 
-function getUserDB() {
+function getUserDB(showPwFlag) {
   try {
     var sh = getUserDbSheet_();
     var shiftIdx = colIndexByName_(sh, '班別');
@@ -812,7 +883,7 @@ function getUserDB() {
       // 改由後端算好一個布林值給它，前端不必也不該拿到密碼本身。
       users[empId] = {
         name: String(data[r][1]),
-        isDefaultPw: (String(data[r][2]) === DEFAULT_PW_),
+        isDefaultPw: showPwFlag ? (String(data[r][2]) === DEFAULT_PW_) : undefined,
         role: String(data[r][3]),
         dept: String(data[r][4]),
         status: String(data[r][5] || 'active'),
@@ -1030,6 +1101,10 @@ function findUserRecord_(empId) {
  * 回：成功 { status:'ok', user:{...}, token:'...' }（不含密碼）
  *     失敗 { status:'err', msg:'...' }
  */
+var LOGIN_MAX_FAIL_ = 5;          // 同一工號連續錯幾次就鎖
+var LOGIN_LOCK_SEC_ = 15 * 60;    // 鎖多久（秒）
+var NEW_PW_MIN_ = 4;              // 預設密碼換新密碼的最短長度
+
 function login(e) {
   try {
     var d = JSON.parse(e.parameter.data || '{}');
@@ -1040,19 +1115,51 @@ function login(e) {
       return jsonRes({status:'err', msg:'請填寫工號與密碼'});
     }
 
+    var cache = CacheService.getScriptCache();
+    var failKey = 'loginfail_' + empId.toLowerCase();
+    var fails = Number(cache.get(failKey)) || 0;
+    if (fails >= LOGIN_MAX_FAIL_) {
+      return jsonRes({status:'err', code:'LOCKED', msg:'密碼錯誤次數過多，請 15 分鐘後再試'});
+    }
+
     var rec = findUserRecord_(empId);
-    if (!rec) {
-      return jsonRes({status:'err', msg:'工號不存在'});
+    // 「工號不存在」和「密碼錯誤」回同一句話，不讓人拿來試哪些工號存在
+    if (!rec || rec.pw !== pw) {
+      cache.put(failKey, String(fails + 1), LOGIN_LOCK_SEC_);
+      return jsonRes({status:'err', msg:'工號或密碼錯誤'});
     }
-    if (rec.pw !== pw) {
-      return jsonRes({status:'err', msg:'密碼錯誤'});
-    }
+    cache.remove(failKey);
     if (rec.status === 'inactive') {
       return jsonRes({status:'err', msg:'此帳號已被停用，請聯絡管理員'});
     }
 
+    // 還在用預設密碼：沒有先設好新密碼就不發通行證
+    var changed = false;
+    if (rec.pw === DEFAULT_PW_) {
+      var newPw = String(d.newPw || '');
+      if (!newPw) return jsonRes({status:'err', code:'MUST_CHANGE', msg:'目前是預設密碼，請先設定新密碼'});
+      if (newPw === DEFAULT_PW_ || newPw.length < NEW_PW_MIN_) {
+        return jsonRes({status:'err', code:'MUST_CHANGE', msg:'新密碼至少 ' + NEW_PW_MIN_ + ' 個字，且不能是預設密碼'});
+      }
+      var lock = LockService.getScriptLock();
+      lock.waitLock(10000);
+      try {
+        var sh = getUserDbSheet_();
+        sh.getRange(rec.row, 3).setValue("'" + newPw);
+        sh.getRange(rec.row, 7).setValue(Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy/M/d HH:mm:ss'));
+        SpreadsheetApp.flush();
+        bumpAuthCache_();
+      } finally {
+        lock.releaseLock();
+      }
+      var after = findUserRecord_(empId);
+      if (!after || after.pw !== newPw) return jsonRes({status:'err', msg:'密碼寫入失敗，請再試一次'});
+      changed = true;
+    }
+
     return jsonRes({
       status: 'ok',
+      changed: changed,
       token:  issueToken_(empId),
       user: {
         empId:  rec.empId,
@@ -1100,6 +1207,8 @@ function changePassword(e) {
     var newPw = String(d.newPw || '');
     if (!newPw)            return jsonRes({status:'err', msg:'請輸入新密碼'});
     if (newPw.length < 3)  return jsonRes({status:'err', msg:'新密碼至少 3 個字'});
+
+    if (newPw === DEFAULT_PW_) return jsonRes({status:'err', msg:'新密碼不能是預設密碼'});
 
     var rec = findUserRecord_(u.empId);
     if (!rec)              return jsonRes({status:'err', msg:'查無此帳號'});
@@ -1537,43 +1646,15 @@ function getLineBindSheet_() {
   return sh;
 }
 
-function bindLine(e) {
-  try {
-    var d = JSON.parse(e.parameter.data);
-    if (!d.empId || !d.lineUserId) return jsonRes({status:'err', msg:'資料不完整'});
-
-    var sh = getLineBindSheet_();
-    var data = sh.getDataRange().getValues();
-    var now = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy/M/d HH:mm:ss');
-
-    for (var r = 1; r < data.length; r++) {
-      if (String(data[r][2]) === String(d.lineUserId)
-          && String(data[r][4]) === 'bound'
-          && String(data[r][0]) !== String(d.empId)) {
-        return jsonRes({status:'err', msg:'此 LINE 帳號已綁定其他工號'});
-      }
-    }
-
-    for (var r2 = 1; r2 < data.length; r2++) {
-      if (String(data[r2][0]) === String(d.empId)) {
-        sh.getRange(r2 + 1, 2).setValue(d.name || data[r2][1]);
-        sh.getRange(r2 + 1, 3).setValue(d.lineUserId);
-        sh.getRange(r2 + 1, 4).setValue(now);
-        sh.getRange(r2 + 1, 5).setValue('bound');
-        return jsonRes({status:'ok'});
-      }
-    }
-    sh.appendRow(["'" + d.empId, d.name || '', d.lineUserId, now, 'bound']);
-    return jsonRes({status:'ok'});
-  } catch(err) {
-    return jsonRes({status:'err', msg:err.toString()});
-  }
-}
 
 function unbindLine(e) {
   try {
     var d = JSON.parse(e.parameter.data);
+    var a = authReq_(e); if (a.fail) return a.fail;
     if (!d.empId) return jsonRes({status:'err', msg:'缺少工號'});
+    if (String(d.empId) !== String(a.user.empId) && ACCOUNT_EDIT_ROLES_.indexOf(a.user.role) === -1) {
+      return jsonRes({status:'err', code:'ROLE', msg:'只能解除自己的綁定'});
+    }
 
     var sh = getLineBindSheet_();
     var data = sh.getDataRange().getValues();
@@ -1592,7 +1673,11 @@ function unbindLine(e) {
 function getLineBinding(e) {
   try {
     var empId = String((e && e.parameter && e.parameter.empId) || '');
+    var a = authReq_(e); if (a.fail) return a.fail;
     if (!empId) return jsonRes({status:'err', msg:'缺少工號'});
+    if (empId !== String(a.user.empId) && ACCOUNT_REVIEW_ROLES_.indexOf(a.user.role) === -1) {
+      return jsonRes({status:'err', code:'ROLE', msg:'只能查自己的綁定'});
+    }
 
     var sh = getLineBindSheet_();
     var data = sh.getDataRange().getValues();
@@ -1664,6 +1749,9 @@ function genCode6_() {
 function generateLineCode(e) {
   try {
     var d = JSON.parse(e.parameter.data);
+    // 驗證碼只能替自己產生，否則任何人都能把自己的 LINE 綁到別人工號上
+    var a = authReq_(e); if (a.fail) return a.fail;
+    d.empId = a.user.empId; d.name = a.user.name;
     if (!d.empId) return jsonRes({status:'err', msg:'缺少工號'});
 
     var sh = getLineCodeSheet_();
@@ -3665,8 +3753,8 @@ function setupScheduleNotifyTriggers_() {
 
 function resolveEmp(e) {
   try {
-    var userId = String((e && e.parameter && e.parameter.userId) || '');
-    if (!userId) return jsonRes({status:'ok', bound:false, msg:'缺少 userId'});
+    var userId = lineUserIdFromAccessToken_(String((e && e.parameter && e.parameter.accessToken) || ''));
+    if (!userId) return jsonRes({status:'ok', bound:false, msg:'LINE 身分驗證失敗，請重新開啟頁面'});
 
     var bound = getEmpIdByLineUserId_(userId);
     if (!bound) return jsonRes({status:'ok', bound:false});
@@ -3691,7 +3779,7 @@ function resolveEmp(e) {
     }
     if (status !== 'active') return jsonRes({status:'ok', bound:false, msg:'帳號未啟用'});
 
-    return jsonRes({status:'ok', bound:true, empId:bound.empId, name:name, role:role, dept:dept, shift:shift, shiftUnset: !shift});
+    return jsonRes({status:'ok', bound:true, empId:bound.empId, name:name, role:role, dept:dept, shift:shift, shiftUnset: !shift, leaveToken: issueLeaveToken_(bound.empId)});
   } catch (err) {
     return jsonRes({status:'err', msg:err.toString(), bound:false});
   }
@@ -3834,10 +3922,12 @@ function getSettings() {
 //   直接呼叫既有三支函式取其 ContentService 內容重新解析組合，不重寫個別邏輯，
 //   確保跟前端其他「重新整理」按鈕各自呼叫單一 action 時的行為完全一致、不會日後跑掉。
 // ════════════════════════════════════════════════════════════
-function bootstrap() {
+function bootstrap(e) {
   try {
-    var appsRes    = JSON.parse(getApplications().getContent());
-    var leaveRes   = JSON.parse(getLeaveRequests().getContent());
+    var a = authReq_(e); if (a.fail) return a.fail;
+    var canReview = ACCOUNT_REVIEW_ROLES_.indexOf(a.user.role) !== -1;
+    var appsRes    = canReview ? JSON.parse(getApplications().getContent()) : null;
+    var leaveRes   = JSON.parse(getLeaveRequests(a.user).getContent());
     var settingsRes = JSON.parse(getSettings().getContent());
     return jsonRes({
       status: 'ok',

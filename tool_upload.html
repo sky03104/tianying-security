@@ -1031,9 +1031,9 @@ async function checkLeaveConflicts_(mainData, monthNum, year){
   if(!(monthNum>=1&&monthNum<=12))return []; // 月份讀不到就不比對，避免誤判
   let list;
   try{
-    const res=await fetch(ACCOUNT_GAS_URL+'?action=getLeaveRequests');
+    const res=await fetch(ACCOUNT_GAS_URL+'?action=getLeaveRequests&token='+encodeURIComponent(localStorage.getItem('hsh_auth_token')||''));
     const j=await res.json();
-    if(j.status!=='ok'||!Array.isArray(j.list))return [];
+    if(j.status!=='ok'||!Array.isArray(j.list)){schLog('info','⚠️ 請假比對略過：'+(j.msg||'讀不到請假清單')+'（請從主控台登入後進來）');return [];}
     list=j.list;
   }catch(e){
     schLog('info','⚠️ 請假比對略過：連不上請假清單（'+(e&&e.message?e.message:e)+'）');
