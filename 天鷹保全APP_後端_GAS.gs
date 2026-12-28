@@ -4613,8 +4613,27 @@ function parsePostFullList_(sheetName) {
 }
 
 // 比對某解析出的哨表日期，是否等於「今天+offsetDays」（Asia/Taipei）
+/**
+ * 哨表的「今天」以早上切換為換日點（2026-12-29）：過了午夜、08:00 的「明日→今日」還沒做之前，
+ * 哨表試算表裡仍是前一天那兩張（晚班也還在上前一天的班），所以基準日要算前一天。
+ * 切換做完沒看 postSwitchDate 標記（觸發器實際在 08:00~09:00 間才跑）；10 點後一律視為已換日。
+ */
+function postBaseTime_() {
+  var now = Date.now();
+  var at = new Date(now);
+  var hour = Number(Utilities.formatDate(at, 'Asia/Taipei', 'H'));
+  if (hour >= 10) return now;
+  var today = Utilities.formatDate(at, 'Asia/Taipei', 'yyyy-MM-dd');
+  var marker = '';
+  if (hour >= 8) {
+    try { marker = getPostSwitchMarker_(SpreadsheetApp.openById(POST_SHEET_ID)); } catch (e) {}
+    if (marker ? marker === today : hour >= 9) return now;
+  }
+  return now - 86400000;
+}
+
 function checkDateMatch_(dateInfo, offsetDays) {
-  var target = new Date(Date.now() + offsetDays * 86400000);
+  var target = new Date(postBaseTime_() + offsetDays * 86400000);
   var m = Number(Utilities.formatDate(target, 'Asia/Taipei', 'M'));
   var d = Number(Utilities.formatDate(target, 'Asia/Taipei', 'd'));
   return { match: (dateInfo.month === m && dateInfo.day === d), label: (m + '/' + d) };
@@ -4629,7 +4648,7 @@ function checkDateMatch_(dateInfo, offsetDays) {
 var POST_CACHE_SEC_ = 1800;
 function postCacheKey_(sheetName) {
   var upd = DriveApp.getFileById(POST_SHEET_ID).getLastUpdated().getTime();
-  var today = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyyMMdd');
+  var today = Utilities.formatDate(new Date(postBaseTime_()), 'Asia/Taipei', 'yyyyMMdd');
   return 'post_' + (sheetName === POST_SHEET_NAME ? 'tmr' : 'today') + '_' + today + '_' + upd;
 }
 function cachedPostRes_(sheetName, build) {
