@@ -3,7 +3,7 @@
 // 目標試算表 ID：1sIcdAhw0mz5iM3F5fulDNPOda2pv-t7xUhT6XXf9X7Q
 // 部署：執行身分=我、存取=所有人（不需要 Drive API）
 // v7（2026-10-05）：支援提前上傳。後天以後的哨表先存進隱藏分頁
-//   「_待生效_yyyy-MM-dd」，由主 App 後端每天 08:00 快照完今日哨表後，
+//   「_待生效_yyyy-MM-dd」，由主 App 後端每天 06:00 快照完今日哨表後，
 //   自動把「明天」那份放進明日哨表（promotePendingPost_）。
 //   寫到哪個分頁改由這裡依台北時間判斷，前端傳的 targetSheet 只當參考。
 // ================================================================
@@ -16,7 +16,7 @@ var TOMORROW_SHEET_NAME = '明日哨表';
 // 待生效分頁前綴——主 App 後端 POST_PENDING_PREFIX 必須一模一樣
 var PENDING_PREFIX = '_待生效_';
 var GUARD_TZ = 'Asia/Taipei';
-// 主 App 後端每天 08:00 切換完寫的標記（試算表 DeveloperMetadata），值＝切換那天 'yyyy-MM-dd'
+// 主 App 後端每天 06:00 切換完寫的標記（試算表 DeveloperMetadata），值＝切換那天 'yyyy-MM-dd'
 var SWITCH_META_KEY = 'postSwitchDate';
 // 早/晚班完整哨位表格只到 N 欄（第14欄）；P欄以後是使用者自己在來源
 // Excel 用來做下拉選單的選項清單，跟正式哨表無關，不應該寫進試算表
@@ -43,14 +43,14 @@ function doGet(e) {
 // ================================================================
 // 寫入目標判斷（純函式，node 可單獨測；tool_upload.html 的 gdPlan 同規則）
 //   fileStr/todayStr/tomorrowStr：'yyyy-MM-dd'
-//   switched：今天 08:00 的「明日→今日」切換做完沒（見 isSwitchedToday_）
+//   switched：今天 06:00 的「明日→今日」切換做完沒（見 isSwitchedToday_）
 //   ・過去日期            → 只存歷史哨表
 //   ・今天                → 今日哨表；切換前另寫明日哨表
 //                           （切換會用明日哨表蓋今日哨表，不寫會被蓋回舊的）
 //   ・明天，切換後         → 明日哨表
 //   ・明天，切換前         → 待生效（今天切換完才放進明日哨表，
 //                           若直接寫，切換時會被快照成今日哨表，日期就錯了）
-//   ・後天以後            → 待生效（生效日前一天 08:00 放進明日哨表）
+//   ・後天以後            → 待生效（生效日前一天 06:00 放進明日哨表）
 // ================================================================
 function planGuardTargets_(fileStr, todayStr, tomorrowStr, switched) {
   var early = !switched;
@@ -60,16 +60,16 @@ function planGuardTargets_(fileStr, todayStr, tomorrowStr, switched) {
   }
   if (fileStr === tomorrowStr && !early) return { sheets: [TOMORROW_SHEET_NAME], pending: false, label: TOMORROW_SHEET_NAME };
   var act = prevDayStr_(fileStr);
-  return { sheets: [], pending: true, activateOn: act, label: '待生效（' + shortDate_(act) + ' 08:00 自動放入明日哨表）' };
+  return { sheets: [], pending: true, activateOn: act, label: '待生效（' + shortDate_(act) + ' 06:00 自動放入明日哨表）' };
 }
 
-// 今天的切換做完沒。觸發器 atHour(8) 實際在 08:00~09:00 間任一分鐘執行，
+// 今天的切換做完沒。觸發器 atHour(6) 實際在 06:00~07:00 間任一分鐘執行，
 // 不能只看時鐘，所以讀主 App 後端切換完寫的標記：
-//   ・有標記：標記＝今天 → 做完了；10 點還沒標記 → 視為排程沒跑成，照舊系統行為直接寫
-//   ・完全沒標記（主 App 後端還沒更新到新版）：退回看時鐘，9 點後視為做完
+//   ・有標記：標記＝今天 → 做完了；8 點還沒標記 → 視為排程沒跑成，照舊系統行為直接寫
+//   ・完全沒標記（主 App 後端還沒更新到新版）：退回看時鐘，7 點後視為做完
 function isSwitchedToday_(markerStr, todayStr, hour) {
-  if (markerStr) return markerStr === todayStr || hour >= 10;
-  return hour >= 9;
+  if (markerStr) return markerStr === todayStr || hour >= 8;
+  return hour >= 7;
 }
 function readSwitchMarker_(ss) {
   try {
@@ -127,7 +127,7 @@ function handleGuardUpload(payload) {
       writeGuardSheet(tgtSs, plan.sheets[i], rows, styles, merges, colWidths);
     }
     if (plan.pending) writePendingSheet_(tgtSs, fileStr, rows);
-    else deletePendingSheet_(tgtSs, fileStr); // 之前排過同一天的待生效，已直接寫入就清掉，避免 08:00 再蓋一次舊版
+    else deletePendingSheet_(tgtSs, fileStr); // 之前排過同一天的待生效，已直接寫入就清掉，避免 06:00 再蓋一次舊版
     updateHistorySheet(tgtSs, year, month, day, weekday, isHoliday, rows);
     SpreadsheetApp.flush();
   } finally {

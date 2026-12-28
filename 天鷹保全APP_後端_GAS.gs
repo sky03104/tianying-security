@@ -70,7 +70,7 @@ var POST_SHEET_ID   = "1sIcdAhw0mz5iM3F5fulDNPOda2pv-t7xUhT6XXf9X7Q"; // 每日�
 var POST_SHEET_NAME = "明日哨表";
 var POST_PAGE_URL   = "https://sky03104.github.io/tianying-security/post.html"; // 整張明日哨表瀏覽頁
 var POST_HISTORY_SHEET_NAME = "歷史哨表"; // 結構化哨表，用於補回視覺表解析不到的哨位
-var POST_TODAY_SHEET_NAME = "今日哨表"; // 每日08:00由 明日哨表 原地快照而來（gid固定不變）
+var POST_TODAY_SHEET_NAME = "今日哨表"; // 每日06:00由 明日哨表 原地快照而來（gid固定不變）
 
 var SHIFT_INFO_ = {
   'B':    { label: 'B班',    time: '20:00-08:00', color: '#60A5FA' },
@@ -4614,20 +4614,20 @@ function parsePostFullList_(sheetName) {
 
 // 比對某解析出的哨表日期，是否等於「今天+offsetDays」（Asia/Taipei）
 /**
- * 哨表的「今天」以早上切換為換日點（2026-12-29）：過了午夜、08:00 的「明日→今日」還沒做之前，
+ * 哨表的「今天」以早上切換為換日點（2026-12-29）：過了午夜、06:00 的「明日→今日」還沒做之前，
  * 哨表試算表裡仍是前一天那兩張（晚班也還在上前一天的班），所以基準日要算前一天。
- * 切換做完沒看 postSwitchDate 標記（觸發器實際在 08:00~09:00 間才跑）；10 點後一律視為已換日。
+ * 切換做完沒看 postSwitchDate 標記（觸發器實際在 06:00~07:00 間才跑）；08:00 後一律視為已換日。
  */
 function postBaseTime_() {
   var now = Date.now();
   var at = new Date(now);
   var hour = Number(Utilities.formatDate(at, 'Asia/Taipei', 'H'));
-  if (hour >= 10) return now;
+  if (hour >= 8) return now;
   var today = Utilities.formatDate(at, 'Asia/Taipei', 'yyyy-MM-dd');
   var marker = '';
-  if (hour >= 8) {
+  if (hour >= 6) {
     try { marker = getPostSwitchMarker_(SpreadsheetApp.openById(POST_SHEET_ID)); } catch (e) {}
-    if (marker ? marker === today : hour >= 9) return now;
+    if (marker ? marker === today : hour >= 7) return now;
   }
   return now - 86400000;
 }
@@ -4642,7 +4642,7 @@ function checkDateMatch_(dateInfo, offsetDays) {
 // 2026-10-06 加快：今/明日哨表每次都要開哨表試算表＋整張讀＋拆合併格＋開主試算表讀帳號表
 // （＋偶爾整張讀 3000 多列的歷史哨表），再加上這支 GAS 本身很大、冷啟動慢，手機上要轉好幾秒。
 // 解析結果其實只有哨表內容變了才會變，所以用「哨表試算表最後修改時間＋今天日期」當快取鍵：
-//   ・上傳新哨表、08:00 切換、手動改試算表 → 修改時間變了 → 自動重算，不會看到舊資料
+//   ・上傳新哨表、06:00 切換、手動改試算表 → 修改時間變了 → 自動重算，不會看到舊資料
 //   ・跨日 → 日期變了 → 重算（「是不是今天/明天」的判斷跟日期有關）
 // 讀 Drive 修改時間只要一次輕量呼叫，比整套解析快很多。快取 30 分鐘（帳號綁定等異動最晚 30 分鐘反映）。
 var POST_CACHE_SEC_ = 1800;
@@ -4977,7 +4977,7 @@ function replyFullPost_(replyToken) {
   }
 }
 
-// 每日08:00：把當時的 明日哨表 內容原地覆寫進 今日哨表（保留分頁gid不變，完全靜默無推播），
+// 每日06:00：把當時的 明日哨表 內容原地覆寫進 今日哨表（保留分頁gid不變，完全靜默無推播），
 // 接著把提前上傳的「明天」待生效哨表放進明日哨表（promotePendingPost_）。
 // 兩步放同一個排程、固定先快照再補明天——順序反過來，明天的哨表會被當成今日哨表。
 function snapshotTodayPostScheduled_() {
@@ -5014,14 +5014,14 @@ function snapshotTodayPostScheduled_() {
   } catch (err) {
     console.error('snapshotTodayPostScheduled_ 失敗：' + err.toString());
   }
-  // 快照失敗也照樣補明天：明日哨表若沒更新，明天的 08:00 會快照到舊的
+  // 快照失敗也照樣補明天：明日哨表若沒更新，明天的 06:00 會快照到舊的
   try {
     SpreadsheetApp.flush();
     promotePendingPost_(ss);
   } catch (err) {
     console.error('promotePendingPost_ 失敗：' + err.toString());
   }
-  // 標記「今天已切換」：觸發器 atHour(8) 實際是 08:00~09:00 間任一分鐘才跑，
+  // 標記「今天已切換」：觸發器 atHour(6) 實際是 06:00~07:00 間任一分鐘才跑，
   // 哨表上傳 GAS 靠這個標記判斷切換做完沒，決定明天的哨表要直接寫還是先排待生效
   try {
     setPostSwitchMarker_(ss, todayStr_);
@@ -5049,7 +5049,7 @@ function setPostSwitchMarker_(ss, dateStr) {
 }
 
 // 待生效哨表：哨表上傳 GAS（哨表上傳_GAS_v6.gs v7）把後天以後的哨表先存成
-// 隱藏分頁「_待生效_yyyy-MM-dd」；這裡每天 08:00 快照後，把日期＝明天的那份
+// 隱藏分頁「_待生效_yyyy-MM-dd」；這裡每天 06:00 快照後，把日期＝明天的那份
 // 寫進明日哨表（只寫值，格式沿用明日哨表，跟直接上傳一樣），寫完刪掉該分頁。
 // ⚠️ 前綴必須跟哨表上傳 GAS 的 PENDING_PREFIX 一模一樣。
 var POST_PENDING_PREFIX = '_待生效_';
@@ -5088,8 +5088,8 @@ function setupTodaySnapshotTrigger_() {
     if (triggers[i].getHandlerFunction() === 'snapshotTodayPostScheduled_') ScriptApp.deleteTrigger(triggers[i]);
   }
   ScriptApp.newTrigger('snapshotTodayPostScheduled_')
-    .timeBased().everyDays(1).atHour(8).inTimezone('Asia/Taipei').create();
-  Logger.log('已建立今日哨表每日08:00快照觸發器');
+    .timeBased().everyDays(1).atHour(6).inTimezone('Asia/Taipei').create();
+  Logger.log('已建立今日哨表每日06:00快照觸發器');
 }
 
 function handleMyTomorrowPost_(lineUserId, replyToken) {
@@ -5154,7 +5154,7 @@ function runSnapshotTodayPostNow() {
 
 // ════════════════════════════════════════════════════════════
 // 【一鍵重建哨表觸發器】── 清掉殘留的舊觸發器（含舊版21:00個人逐人推播），
-//   只重建正確的兩個：21:00 群組版哨表推播、08:00 今日哨表快照。
+//   只重建正確的兩個：21:00 群組版哨表推播、06:00 今日哨表快照。
 //   ★ 重要觀念：時間觸發器執行的是「編輯器目前儲存的程式碼」，不是部署版本。
 //     所以修掉個人版推播後，必須把新程式碼貼進 GAS 編輯器儲存，觸發器才會跑新版。
 //   在編輯器選此函式執行一次，看 Log 確認清理結果。
@@ -5163,7 +5163,7 @@ function 一鍵重建哨表觸發器() {
   // 這個專案唯二需要的排程觸發器（其餘同名或舊版殘留一律刪除重建）
   var KILL_LIST = {
     'pushTomorrowPostScheduled_': 1,   // 21:00 哨表推播（舊版此函式是個人逐人push，同名觸發器一併清掉重建）
-    'snapshotTodayPostScheduled_': 1,  // 08:00 今日哨表快照
+    'snapshotTodayPostScheduled_': 1,  // 06:00 今日哨表快照
     'onScheduleEdit_': 1,              // 已廢棄的班表偵測（改即時推播後不再需要）
     'processScheduleChangeQueue_': 1   // 已廢棄的5分鐘彙整推播
   };
@@ -5180,9 +5180,9 @@ function 一鍵重建哨表觸發器() {
   }
   // 2026-10-02：21:00 群組哨表推播停用（群組推播按人數扣額度），不再重建
   ScriptApp.newTrigger('snapshotTodayPostScheduled_')
-    .timeBased().everyDays(1).atHour(8).inTimezone('Asia/Taipei').create();
+    .timeBased().everyDays(1).atHour(6).inTimezone('Asia/Taipei').create();
   log.push('⛔ 不再建立：pushTomorrowPostScheduled_（21:00 群組哨表推播已停用，群組推播是按群組人數扣額度）');
-  log.push('✅ 已重建：snapshotTodayPostScheduled_（每日08:00 今日哨表快照，無推播）');
+  log.push('✅ 已重建：snapshotTodayPostScheduled_（每日06:00 今日哨表快照，無推播）');
   log.push('提醒：個人「哨點」查詢是 reply 回覆訊息，不佔每月200則推播額度，可放心使用。');
   Logger.log(log.join('\n'));
 }
