@@ -15,7 +15,7 @@ function makeSheet(name) {
       nr = nr || 1; nc = nc || 1;
       return {
         getValues: () => rows.slice(r - 1, r - 1 + nr).map(x => { const o = []; for (let i = 0; i < nc; i++) o.push(x[c - 1 + i] === undefined ? '' : x[c - 1 + i]); return o; }),
-        setValues: v => { v.forEach((rowv, i) => { rows[r - 1 + i] = rows[r - 1 + i] || []; rowv.forEach((x, j) => { rows[r - 1 + i][c - 1 + j] = x; }); }); },
+        setValues: v => { v.forEach((rowv, i) => { rows[r - 1 + i] = rows[r - 1 + i] || []; rowv.forEach((x, j) => { rows[r - 1 + i][c - 1 + j] = (typeof x === 'string' ? x.replace(/^'/, '') : x); }); }); },   // 真的試算表會吃掉開頭的單引號
         setValue: v => { rows[r - 1] = rows[r - 1] || []; rows[r - 1][c - 1] = v; },
         setBackground() { return this; }, setFontColor() { return this; }, setFontWeight() { return this; }, setNumberFormat() { return this; }
       };
@@ -316,6 +316,17 @@ function ok(name, c) { if (c) pass++; else { fail++; console.log('FAIL', name); 
   ok('推播連結：公告帶 open=news', links[1].endsWith('index.html?open=news'));
   ok('推播連結：沒類型 → 純首頁', links[2].endsWith('index.html'));
   ok('推播連結：類型字元被過濾', links[3].endsWith('?open=xscript'));
+}
+// ── 工號開頭的 0 被試算表吃掉（013643 → 13643）──
+{
+  const t = build(), c = t.ctx; t.props.FCM_SERVICE_ACCOUNT = SA;
+  c.verifyTokenCore_ = () => ({ empId: '013643', name: '丁' });
+  c.registerPush(ev({ token: 'x', fcmToken: TK(1) }));
+  t.sheets[Object.keys(t.sheets)[0]].rows[1][1] = 13643;   // 模擬清單裡的 0 不見了
+  ok('清單少了 0 仍送得到', c.sendTestPush(ev({ token: 'x' })).status === 'ok');
+  ok('delivered 用原本工號當鍵', c.pushNoticeRows_([{ empId: '013643', title: 'a', body: 'b' }]).delivered['013643'] === true);
+  c.unregisterPush(ev({ token: 'x', fcmToken: TK(1) }));
+  ok('清單少了 0 仍可移除', t.sheets[Object.keys(t.sheets)[0]].rows.length === 1);
 }
 // ── 路由 ──
 ok('doPost 路由有三個新 action', ['registerPush', 'unregisterPush', 'sendTestPush'].every(a => src.includes("action === '" + a + "'")));

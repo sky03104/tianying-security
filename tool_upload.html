@@ -291,7 +291,7 @@ input[type=text]:focus{border-color:rgba(212,168,0,.5);box-shadow:0 0 0 3px rgba
     <div class="home-btn hb-green" onclick="goTo('page-guard')">
       <div class="hb-icon"><i class="ti ti-shield-check"></i></div>
       <div class="hb-btn-title">哨表上傳</div>
-      <div class="hb-btn-sub">可一次上傳多天<br>每天 08:00 自動切換明日哨表</div>
+      <div class="hb-btn-sub">可一次上傳多天<br>每天 06:00 自動切換明日哨表</div>
     </div>
   </div>
   <div class="home-footer">© TIANYING SECURITY &nbsp;·&nbsp; INTERNAL SYSTEM</div>
@@ -549,7 +549,7 @@ input[type=text]:focus{border-color:rgba(212,168,0,.5);box-shadow:0 0 0 3px rgba
       <div id="gd-dz-default">
         <i class="ti ti-file-upload" style="font-size:34px;color:#4ADE80;display:block;margin-bottom:8px;opacity:.8;"></i>
         <p class="drop-title">拖曳哨表 Excel 到這裡，或點擊選擇</p>
-        <p class="drop-sub">可一次選多天（一天一個檔）；今日/明日直接寫入，之後的日期先排入待生效，每天 08:00 自動切換</p>
+        <p class="drop-sub">可一次選多天（一天一個檔）；今日/明日直接寫入，之後的日期先排入待生效，每天 06:00 自動切換</p>
       </div>
       <div id="gd-dz-file" style="display:none;">
         <i class="ti ti-file-upload" style="font-size:34px;color:#22C55E;display:block;margin-bottom:8px;"></i>
@@ -1255,20 +1255,20 @@ function gdParseDate(ws){
   return {year:year,month:month,day:day,weekday:weekday,ymd:year+'-'+gdP2(month)+'-'+gdP2(day)};
 }
 
-// 預估寫入目標（只給畫面顯示用；實際以 GAS 回傳為準，GAS 會看 08:00 切換做完沒）
-// 規則同 哨表上傳_GAS_v6.gs planGuardTargets_，這裡用 08:00 當切換時間近似
+// 預估寫入目標（只給畫面顯示用；實際以 GAS 回傳為準，GAS 會看 06:00 切換做完沒）
+// 規則同 哨表上傳_GAS_v6.gs planGuardTargets_，這裡用 06:00 當切換時間近似
 function gdPlanLabel(ymd,now){
   now=now||new Date();
   const today=gdYmd(now);
   const t=new Date(now.getFullYear(),now.getMonth(),now.getDate()+1);
   const tmr=gdYmd(t);
-  const switched=now.getHours()>=8;
+  const switched=now.getHours()>=6;
   if(ymd<today)return '僅存歷史（過去日期）';
   if(ymd===today)return '今日哨表';
   if(ymd===tmr&&switched)return '明日哨表';
   const p=ymd.split('-');
   const act=new Date(+p[0],+p[1]-1,+p[2]-1);
-  return '待生效（'+(act.getMonth()+1)+'/'+act.getDate()+' 08:00 自動放入明日哨表）';
+  return '待生效（'+(act.getMonth()+1)+'/'+act.getDate()+' 06:00 自動放入明日哨表）';
 }
 
 function gdReadB64(file){
@@ -1574,7 +1574,7 @@ async function gdStartUpload(){
 
   if(okN){
     document.getElementById('gd-success-title').textContent=errN?('完成 '+okN+' 份，失敗 '+errN+' 份'):('哨表更新完成！共 '+okN+' 份');
-    document.getElementById('gd-success-sub').textContent='今日/明日的已直接寫入，之後日期的已排入待生效，每天 08:00 自動切換；歷史記錄已同步。';
+    document.getElementById('gd-success-sub').textContent='今日/明日的已直接寫入，之後日期的已排入待生效，每天 06:00 自動切換；歷史記錄已同步。';
     document.getElementById('gd-success-banner').classList.add('show');
   }
   if(errN){
@@ -1609,7 +1609,7 @@ function gdRenderPending(list,msg){
     const p=it.date.split('-'), a=it.activateOn.split('-');
     const w=wk[new Date(+p[0],+p[1]-1,+p[2]).getDay()];
     return '<div class="gd-pend-row"><div class="gd-q-main"><div class="gd-q-date">'+(+p[1])+'/'+(+p[2])+'（'+w+'）的哨表</div>'+
-      '<div class="gd-q-file">'+(+a[1])+'/'+(+a[2])+' 08:00 自動放入明日哨表</div></div>'+
+      '<div class="gd-q-file">'+(+a[1])+'/'+(+a[2])+' 06:00 自動放入明日哨表</div></div>'+
       '<button class="btn btn-ghost btn-sm gd-pend-del" onclick="gdDeletePending(\''+gdEsc(it.date)+'\')"><i class="ti ti-trash"></i> 取消</button></div>';
   }).join('');
 }
