@@ -15,7 +15,7 @@ function makeSheet(name) {
       nr = nr || 1; nc = nc || 1;
       return {
         getValues: () => rows.slice(r - 1, r - 1 + nr).map(x => { const o = []; for (let i = 0; i < nc; i++) o.push(x[c - 1 + i] === undefined ? '' : x[c - 1 + i]); return o; }),
-        setValues: v => { v.forEach((rowv, i) => { rows[r - 1 + i] = rows[r - 1 + i] || []; rowv.forEach((x, j) => { rows[r - 1 + i][c - 1 + j] = x; }); }); },
+        setValues: v => { v.forEach((rowv, i) => { rows[r - 1 + i] = rows[r - 1 + i] || []; rowv.forEach((x, j) => { rows[r - 1 + i][c - 1 + j] = (typeof x === 'string' ? x.replace(/^'/, '') : x); }); }); },   // 真的試算表會吃掉開頭的單引號
         setValue: v => { rows[r - 1] = rows[r - 1] || []; rows[r - 1][c - 1] = v; },
         setBackground() { return this; }, setFontColor() { return this; }, setFontWeight() { return this; }, setNumberFormat() { return this; }
       };
