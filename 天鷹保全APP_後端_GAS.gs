@@ -2978,6 +2978,9 @@ function getPushSheet_() {
   return sh;
 }
 
+/** 比對工號用：試算表可能把開頭的 0 吃掉（013643 → 13643），兩邊都去掉開頭的 0 再比 */
+function empKey_(v) { return String(v == null ? '' : v).trim().replace(/^0+(?=\d)/, ''); }
+
 function pushNow_() { return Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy/MM/dd HH:mm:ss'); }
 
 /** 讀「推播裝置」全部列 → [{row, empId, token}]（row 是試算表實際列號） */
@@ -3017,14 +3020,14 @@ function registerPush(e) {
     }
     if (found >= 0) {
       // 同一支手機換人登入／重新註冊：改歸屬、更新時間
-      sh.getRange(found + 2, 2, 1, 2).setValues([[empId, u.name || '']]);
+      sh.getRange(found + 2, 2, 1, 2).setValues([["'" + empId, u.name || '']]);
       sh.getRange(found + 2, 5).setValue(ua);
       sh.getRange(found + 2, 7).setValue(now);
     } else {
       sh.appendRow([maxId + 1, "'" + empId, u.name || '', tok, ua, now, now]);
     }
     // 每人最多 PUSH_MAX_DEVICES_PER_EMP_ 支：超過就刪最舊的（由下往上刪，列號才不會跑掉）
-    var all = readPushDevices_().filter(function (x) { return x.empId === empId; });
+    var all = readPushDevices_().filter(function (x) { return empKey_(x.empId) === empKey_(empId); });
     if (all.length > PUSH_MAX_DEVICES_PER_EMP_) {
       all.sort(function (a, b) { return a.id - b.id; });
       var drop = all.slice(0, all.length - PUSH_MAX_DEVICES_PER_EMP_).map(function (x) { return x.row; }).sort(function (a, b) { return b - a; });
@@ -3052,7 +3055,7 @@ function unregisterPush(e) {
     if (!sh) return jsonRes({status:'ok'});
     var devs = readPushDevices_();
     for (var i = devs.length - 1; i >= 0; i--) {
-      if (devs[i].token === tok && devs[i].empId === String(u.empId)) sh.deleteRow(devs[i].row);
+      if (devs[i].token === tok && empKey_(devs[i].empId) === empKey_(u.empId)) sh.deleteRow(devs[i].row);
     }
     return jsonRes({status:'ok'});
   } catch (err) {
@@ -3191,15 +3194,15 @@ function pushNoticeRows_(rows) {
     var devs = readPushDevices_();
     if (!devs.length) return result;
     var byEmp = {};
-    devs.forEach(function (dv) { (byEmp[dv.empId] = byEmp[dv.empId] || []).push(dv); });
+    devs.forEach(function (dv) { var k = empKey_(dv.empId); (byEmp[k] = byEmp[k] || []).push(dv); });
     var msgs = [];
     rows.forEach(function (r) {
       var title = String(r.title || '').slice(0, 60);
       var body = String(r.body || '').slice(0, PUSH_BODY_MAX_);
       var to = String(r.empId || '');
-      var targets = (to === 'ALL') ? devs : (byEmp[to] || []);
+      var targets = (to === 'ALL') ? devs : (byEmp[empKey_(to)] || []);
       var openKey = String(r.open || r.type || '').replace(/[^A-Za-z]/g, '').slice(0, 30);   // 點通知要開哪一頁：預設用通知類型
-      targets.forEach(function (dv) { msgs.push({ empId: (to === 'ALL' ? 'ALL' : dv.empId), token: dv.token, title: title, body: body, open: openKey }); });
+      targets.forEach(function (dv) { msgs.push({ empId: to, token: dv.token, title: title, body: body, open: openKey }); });
     });
     var r2 = pushSend_(conf, msgs);
     result.delivered = r2.delivered;

@@ -317,6 +317,17 @@ function ok(name, c) { if (c) pass++; else { fail++; console.log('FAIL', name); 
   ok('推播連結：沒類型 → 純首頁', links[2].endsWith('index.html'));
   ok('推播連結：類型字元被過濾', links[3].endsWith('?open=xscript'));
 }
+// ── 工號開頭的 0 被試算表吃掉（013643 → 13643）──
+{
+  const t = build(), c = t.ctx; t.props.FCM_SERVICE_ACCOUNT = SA;
+  c.verifyTokenCore_ = () => ({ empId: '013643', name: '丁' });
+  c.registerPush(ev({ token: 'x', fcmToken: TK(1) }));
+  t.sheets[Object.keys(t.sheets)[0]].rows[1][1] = 13643;   // 模擬清單裡的 0 不見了
+  ok('清單少了 0 仍送得到', c.sendTestPush(ev({ token: 'x' })).status === 'ok');
+  ok('delivered 用原本工號當鍵', c.pushNoticeRows_([{ empId: '013643', title: 'a', body: 'b' }]).delivered['013643'] === true);
+  c.unregisterPush(ev({ token: 'x', fcmToken: TK(1) }));
+  ok('清單少了 0 仍可移除', t.sheets[Object.keys(t.sheets)[0]].rows.length === 1);
+}
 // ── 路由 ──
 ok('doPost 路由有三個新 action', ['registerPush', 'unregisterPush', 'sendTestPush'].every(a => src.includes("action === '" + a + "'")));
 console.log(pass + '/' + (pass + fail));
