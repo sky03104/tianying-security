@@ -10,8 +10,10 @@ const ym = off => { const d = new Date(now.getFullYear(), now.getMonth() + off, 
 const label = k => (k.slice(0, 4) === ym(0).slice(0, 4) ? '' : k.slice(0, 4) + '/') + Number(k.slice(5)) + '月';
 const OFF = { '晚兼二': '排休', '早正二': '病' };
 const sheet = names => ({ success: true, ym: now.getFullYear() + '/' + P(now.getMonth() + 1), rows: names.map(n => ({ roleStr: '保全', name: n, shifts: Array(31).fill(OFF[n] || 'B') })) });
-const USERS = {}; [['013643', '早正一', 'fulltime'], ['2', '早正二', 'leader'], ['3', '早兼一', 'parttime'], ['4', '晚正一', 'captain'], ['5', '晚兼一', 'parttime'], ['6', '晚兼二', 'parttime']].forEach(([id, name, role]) => USERS[id] = { name, role, status: 'active' });
-const BUNDLE = { success: true, night: sheet(['晚正一', '晚兼一', '晚兼二', '臨時工']), morning: sheet(['早正一', '早正二', '早兼一']), empIds: { success: true, list: [] }, shiftSettings: { success: true, types: [] } };
+const USERS = {}; [['013643', '早正一', 'fulltime'], ['2', '早正二', 'leader'], ['3', '早兼一', 'parttime'], ['4', '晚正一', 'captain'], ['5', '晚兼一', 'parttime'], ['6', '晚兼二', 'parttime'],
+  ['7', '沒班正', 'fulltime'], ['8', '沒班兼', 'parttime'], ['9', '系統員', 'admin']].forEach(([id, name, role]) => USERS[id] = { name, role, status: 'active', shift: (name.startsWith('早') || id === '8') ? '早班' : '晚班' });
+USERS['10'] = { name: '離職員', role: 'fulltime', status: 'inactive', shift: '早班' };
+const BUNDLE = { success: true, night: sheet(['晚正一', '晚兼一', '晚兼二', '臨時工']), morning: sheet(['早正一', '早正二', '早兼一', '晚正一']), empIds: { success: true, list: [] }, shiftSettings: { success: true, types: [] } };
 (async () => {
   const srv = spawn('python3', ['-m', 'http.server', String(PORT)], { cwd: REPO, stdio: 'ignore' }); await sleep(800);
   const b = await chromium.launch();
@@ -37,24 +39,25 @@ const BUNDLE = { success: true, night: sheet(['晚正一', '晚兼一', '晚兼�
   const box = p.locator('.ty-headcount-box');
   const open = async (i = 0) => { await p.locator('.ty-card-' + i).click(); await box.waitFor(); return (await box.innerText()).replace(/\s+/g, ' '); };
   let x = await open();
-  t('1 四格人數、名單先收起', x.includes('早班 共 3 人 2 正職 › 1 兼職 ›') && x.includes('晚班 共 4 人 1 正職 › 2 兼職 ›') && !x.includes('早正一'));
+  t('1 總數含整月沒班、重複只算一次、不含管理員與停用', x.includes('現有 8 人（正職 4・兼職 4）') && x.includes('早班 共 4 人 2 正職 › 2 兼職 ›') && x.includes('晚班 共 4 人 2 正職 › 2 兼職 ›') && !x.includes('早正一'));
+  t('1b 卡片數字一致', (await p.locator('.ty-card-0').innerText()).replace(/\s+/g, ' ').startsWith('8 '));
   const tap = async i => { await box.locator('.ty-grp').nth(i).click(); return (await box.innerText()).replace(/\s+/g, ' '); };
-  let y = await tap(0); t('2 早班正職名單', y.includes('早正一 早正二') && !y.includes('早兼一'));
-  y = await tap(1); t('2b 早班兼職名單', y.includes('早兼一') && !y.includes('早正一'));
-  y = await tap(2); t('2c 晚班正職名單', y.includes('晚正一') && !y.includes('早兼一'));
+  let y = await tap(0); t('2 早班正職名單', y.includes('早正一') && y.includes('早正二') && !y.includes('早兼一'));
+  y = await tap(1); t('2b 早班兼職名單（含沒班的）', y.includes('早兼一 沒班兼') && !y.includes('早正一'));
+  y = await tap(2); t('2c 晚班正職照帳號班別', y.includes('晚正一 沒班正') && !y.includes('早兼一') && !y.includes('系統員'));
   y = await tap(3); t('2d 晚班兼職名單', y.includes('晚兼一 晚兼二'));
   y = await tap(3); t('2e 再點一次收起', !y.includes('晚兼一'));
-  t('3 對不到帳號要列出', x.includes('未列入（對不到帳號） 1 人 臨時工'));
+  t('3 對不到帳號要列出', x.includes('班表上有、但對不到帳號（未計入） 1 人 臨時工'));
   await tap(0);
   t('4 視窗蓋在最上層且不超出畫面', await box.evaluate(el => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); }));
   if (process.argv[2]) await sleep(1200); if (process.argv[2]) await p.screenshot({ path: process.argv[2] });
   await box.locator('button', { hasText: '關閉' }).click(); await sleep(700); t('5 關閉', await box.count() === 0);
   await p.locator('button', { hasText: '早班班表' }).click(); await sleep(800);
-  x = await open(); t('6 切到早班仍列兩班', x.includes('早班 共 3 人') && x.includes('晚班 共 4 人'));
+  x = await open(); t('6 切到早班數字不變', x.includes('現有 8 人') && x.includes('早班 共 4 人') && x.includes('晚班 共 4 人'));
   await p.locator('.ty-headcount-mask').click({ position: { x: 196, y: 40 } }); await sleep(700); t('7 點背景關閉', await box.count() === 0);
   const close = () => box.locator('button', { hasText: '關閉' }).click().then(() => sleep(600));
   await p.locator('button', { hasText: '案場班表' }).click(); await sleep(800);
-  x = await open(1); t('9 今日出勤名單', x.includes('早班 2 人 正職 1 人 早正一B 兼職 1 人 早兼一B') && x.includes('晚班 3 人') && !x.includes('早正二') && !x.includes('晚兼二')); await close();
+  x = await open(1); t('9 今日出勤名單', x.includes('早班 3 人') && x.includes('早兼一B') && x.includes('晚班 3 人') && !x.includes('早正二') && !x.includes('晚兼二')); await close();
   x = await open(2); t('10 今日休假名單帶假別', x.includes('早班 1 人 正職 1 人 早正二病') && x.includes('晚班 1 人') && x.includes('晚兼二排休') && !x.includes('早正一')); await close();
   const days = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
   x = await open(3); t('11 本月天數', x.includes('早正一上 ' + days + '・休 0') && x.includes('晚兼二上 0・休 ' + days));

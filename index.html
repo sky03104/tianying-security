@@ -141,7 +141,7 @@ const REPORT_GAS_URL      = 'https://script.google.com/macros/s/AKfycbwHXlwTMmJy
 // 任何工具（index.html或任一tool_*.html）的前端有改動 → 整數+1；
 // 任何工具的後端（內嵌GAS_CODE或獨立.gs檔）有改動 → 小數+1。
 // 純視覺標示，方便比對現場看到的是不是最新版本，改完任何工具記得同步更新這裡。
-const APP_VERSION = '106.62';
+const APP_VERSION = '107.62';
 
 /* ── 每人每月請假天數上限（2026-10-02 新增）──
    全部假別合計；待審核＋已核准都算、已拒絕不算；同一天重複申請只算一次。
@@ -1533,6 +1533,25 @@ function ok(obj) {
             }
             return acc && acc.status === 'active' ? acc.role === 'parttime' : null;
         };
+        /* 目前的人員清冊（2026-12-30 咖哩：要看的是「現在有幾個正職幾個兼職」）：
+           以啟用中帳號為準，當月沒排班的也算，班別看帳號設定，一個人只算一次。
+           管理員／公司主管不是現場人員，只有排進班表才算。班表上對不到帳號的另外列出。 */
+        const 清冊_ = () => {
+            if (!userDb) return null;
+            const 班上 = [...staff];
+            ['morning', 'night'].forEach(k => { if (curShift !== k) { const c = 讀班表快取_(k); if (c) 班上.push(...c.staff); } });
+            const 人 = new Map(), 未 = new Set();
+            Object.entries(userDb).forEach(([id, a]) => {
+                if (a && a.status === 'active' && a.role !== 'admin' && a.role !== 'executive') 人.set(id, a);
+            });
+            班上.forEach(st => {
+                const empId = st.empId || staffEmpIdMapRef.current[st.name] || '';
+                if (empId && userDb[empId] && userDb[empId].status === 'active') { 人.set(empId, userDb[empId]); return; }
+                const hits = Object.entries(userDb).filter(([, a]) => a && a.name === st.name && a.status === 'active');
+                if (hits.length === 1) 人.set(hits[0][0], hits[0][1]); else 未.add(st.name);
+            });
+            return { 人: [...人.values()], 未: [...未] };
+        };
         const 名單視窗_ = () => {
             const 關 = () => setDetail(null);
             /* 名字小標籤：note 是後面的小字（班別代號／天數） */
@@ -1554,33 +1573,23 @@ function ok(obj) {
             const 代號 = (st) => { var _a; return ((_a = sched[st.id]) === null || _a === void 0 ? void 0 : _a[TODAY]) || '-'; };
             let 標題, 內容;
             if (detail === 0) {
-                /* 總人數固定兩班都列：目前看的那份用畫面上的資料，另一班讀本機快取（開啟班表時兩班都抓過） */
-                const 名單 = (key, 班) => {
-                    if (curShift === 'all') { const l = staff.filter(x => x.shift === 班); return l.length ? l : null; }
-                    if (curShift === key) return staff;
-                    const c = 讀班表快取_(key);
-                    return c ? c.staff : null;
-                };
-                標題 = "👥 總人數";
-                內容 = [['☀️ 早班', 名單('morning', '早班')], ['🌙 晚班', 名單('night', '晚班')]].map(([t, l]) =>
-                    {
-                        if (!l) return React.createElement("div", { key: t }, 班頭(t + "（班表尚未載入）"));
-                        const k = l.map(是兼職_);
-                        const 取 = (v) => l.filter((x, i) => k[i] === v).map(x => ({ name: x.name }));
-                        const 未 = 取(null);
-                        const 格 = [['正職', 取(false), C.goldBri], ['兼職', 取(true), C.indigoBri]].map(([名, 人, c]) => {
-                            const key = t + 名, 開 = grp === key;
-                            return { key, 人, el: React.createElement("button", { key, className: "ty-grp", "aria-pressed": 開, onClick: () => setGrp(開 ? '' : key), style: { flex: 1, background: 開 ? `${C.gold}22` : C.card, border: `1px solid ${開 ? C.gold : C.cardBd}`, borderRadius: 9, padding: "9px 4px", textAlign: "center", cursor: "pointer", fontFamily: "inherit" } },
-                                React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: c } }, 人.length),
-                                React.createElement("div", { style: { fontSize: 12, color: C.textDim } }, 名 + " ›")) };
-                        });
-                        const 開的 = 格.find(g => g.key === grp);
-                        return React.createElement("div", { key: t, style: { marginBottom: 10 } }, 班頭(t + "　共 " + l.length + " 人"),
-                            React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 8 } }, 格.map(g => g.el)),
-                            開的 && 名牌(開的.人),
-                            未.length > 0 && 小標("未列入（對不到帳號）", 未.length, C.warn),
-                            未.length > 0 && 名牌(未));
+                const 冊 = 清冊_() || { 人: [], 未: [] };
+                const 兼數 = 冊.人.filter(x => x.role === 'parttime').length;
+                標題 = `👥 現有 ${冊.人.length} 人（正職 ${冊.人.length - 兼數}・兼職 ${兼數}）`;
+                內容 = [['☀️ 早班', '早班'], ['🌙 晚班', '晚班']].map(([t, 班]) => {
+                    const l = 冊.人.filter(x => (x.shift === '早班' ? '早班' : '晚班') === 班);
+                    const 格 = [['正職', l.filter(x => x.role !== 'parttime'), C.goldBri], ['兼職', l.filter(x => x.role === 'parttime'), C.indigoBri]].map(([名, 人, c]) => {
+                        const key = t + 名, 開 = grp === key;
+                        return { key, 人: 人.map(x => ({ name: x.name })), el: React.createElement("button", { key, className: "ty-grp", "aria-pressed": 開, onClick: () => setGrp(開 ? '' : key), style: { flex: 1, background: 開 ? `${C.gold}22` : C.card, border: `1px solid ${開 ? C.gold : C.cardBd}`, borderRadius: 9, padding: "9px 4px", textAlign: "center", cursor: "pointer", fontFamily: "inherit" } },
+                            React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: c } }, 人.length),
+                            React.createElement("div", { style: { fontSize: 12, color: C.textDim } }, 名 + " ›")) };
                     });
+                    const 開的 = 格.find(g => g.key === grp);
+                    return React.createElement("div", { key: t, style: { marginBottom: 10 } }, 班頭(t + "　共 " + l.length + " 人"),
+                        React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 8 } }, 格.map(g => g.el)),
+                        開的 && 名牌(開的.人));
+                });
+                if (冊.未.length) 內容.push(React.createElement("div", { key: "未" }, 小標("班表上有、但對不到帳號（未計入）", 冊.未.length, C.warn), 名牌(冊.未.map(name => ({ name })))));
             }
             else {
                 /* 另外三張跟著卡片上的數字走：只列目前這個畫面的人（案場班表＝早+晚） */
@@ -2465,7 +2474,7 @@ function ok(obj) {
                         React.createElement("span", { style: { fontSize: 12, color: C.text } }, user.name))) : (React.createElement("button", { style: { display: "flex", alignItems: "center", gap: 7, background: C.card, borderRadius: 20, padding: "5px 11px", border: `1px solid ${C.cardBd}`, cursor: "pointer" }, onClick: () => setUser(null) },
                         React.createElement("div", { style: { width: 22, height: 22, borderRadius: 6, background: `linear-gradient(135deg,${rBg(user.role)},${rBg(user.role)}88)`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10, fontWeight: 900, color: "#fff" } }, ROLES[user.role][0]),
                         React.createElement("span", { style: { fontSize: 12, color: C.text } }, user.name))))),
-            React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 6, padding: "9px 12px" } }, [{ v: staff.length, l: "總人數", c: C.text, b: C.cardBd }, { v: todayOn, l: "今日出勤", c: C.goldBri, b: `${C.gold}55` }, { v: staff.length - todayOn, l: "今日休假", c: C.warn, b: `${C.warn}44` }, { v: `${M}月`, l: "當前月份", c: C.indigoBri, b: `${C.indigo}44` }].map((x, i) => (React.createElement("div", { key: i, role: "button", className: "ty-card ty-card-" + i, onClick: () => { setGrp(''); setDetail(i); }, style: { background: C.card, borderRadius: 9, padding: "9px 5px", textAlign: "center", border: `1px solid ${x.b}`, cursor: "pointer" } },
+            React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 6, padding: "9px 12px" } }, [{ v: userDb ? 清冊_().人.length : staff.length, l: "總人數", c: C.text, b: C.cardBd }, { v: todayOn, l: "今日出勤", c: C.goldBri, b: `${C.gold}55` }, { v: staff.length - todayOn, l: "今日休假", c: C.warn, b: `${C.warn}44` }, { v: `${M}月`, l: "當前月份", c: C.indigoBri, b: `${C.indigo}44` }].map((x, i) => (React.createElement("div", { key: i, role: "button", className: "ty-card ty-card-" + i, onClick: () => { setGrp(''); setDetail(i); }, style: { background: C.card, borderRadius: 9, padding: "9px 5px", textAlign: "center", border: `1px solid ${x.b}`, cursor: "pointer" } },
                 React.createElement("div", { style: { fontSize: 18, fontWeight: 900, color: x.c } }, x.v),
                 React.createElement("div", { style: { fontSize: 9, color: C.textMute, marginTop: 2 } }, x.l + " ›"))))),
             detail !== null && 名單視窗_(),
