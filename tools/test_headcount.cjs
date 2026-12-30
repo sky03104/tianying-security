@@ -1,0 +1,67 @@
+// 班表管理上方四張卡片明細視窗測試：真的 index.html，GAS 用假的。用法：node tools/test_leave_months.cjs [截圖路徑]
+const { chromium } = require('playwright');
+const { spawn } = require('child_process');
+const path = require('path');
+const REPO = path.join(__dirname, '..') + '/', PORT = 8776, BASE = 'http://localhost:' + PORT + '/';
+let pass = 0, fail = 0; const t = (n, c) => { c ? pass++ : (fail++, console.log('FAIL', n)); };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const now = new Date(); const P = n => String(n).padStart(2, '0');
+const ym = off => { const d = new Date(now.getFullYear(), now.getMonth() + off, 15); return d.getFullYear() + '-' + P(d.getMonth() + 1); };
+const label = k => (k.slice(0, 4) === ym(0).slice(0, 4) ? '' : k.slice(0, 4) + '/') + Number(k.slice(5)) + '月';
+const OFF = { '晚兼二': '排休', '早正二': '病' };
+const sheet = names => ({ success: true, ym: now.getFullYear() + '/' + P(now.getMonth() + 1), rows: names.map(n => ({ roleStr: '保全', name: n, shifts: Array(31).fill(OFF[n] || 'B') })) });
+const USERS = {}; [['013643', '早正一', 'fulltime'], ['2', '早正二', 'leader'], ['3', '早兼一', 'parttime'], ['4', '晚正一', 'captain'], ['5', '晚兼一', 'parttime'], ['6', '晚兼二', 'parttime']].forEach(([id, name, role]) => USERS[id] = { name, role, status: 'active' });
+const BUNDLE = { success: true, night: sheet(['晚正一', '晚兼一', '晚兼二', '臨時工']), morning: sheet(['早正一', '早正二', '早兼一']), empIds: { success: true, list: [] }, shiftSettings: { success: true, types: [] } };
+(async () => {
+  const srv = spawn('python3', ['-m', 'http.server', String(PORT)], { cwd: REPO, stdio: 'ignore' }); await sleep(800);
+  const b = await chromium.launch();
+  const ctx = await b.newContext({ viewport: { width: 393, height: 800 }, isMobile: true, hasTouch: true });
+  await ctx.addInitScript(() => { try {
+    localStorage.setItem('hsh_remember_flag', '1');
+    localStorage.setItem('hsh_session_user', JSON.stringify({ empId: 'A1', name: '測試員', role: 'admin', dept: '保全', shift: '早班' }));
+    localStorage.setItem('hsh_auth_token', 'TOK');
+    localStorage.setItem('tianying_push_ask_A1', JSON.stringify({ never: true }));
+  } catch (e) { } });
+  await ctx.route('**/*', async r => {
+    const u = r.request().url();
+    const json = o => r.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(o) });
+    if (u.startsWith('http://localhost')) return r.continue();
+    if (u.includes('getScheduleBundle')) return json(BUNDLE);
+    if (u.includes('getUserDB')) return json({ status: 'ok', users: USERS });
+    if (u.includes('script.google.com')) return json({ status: 'ok', success: true, rows: [] });
+    return json({});
+  });
+  const p = await ctx.newPage(); const errs = []; p.on('pageerror', e => errs.push(e.message));
+  await p.goto(BASE + 'index.html?openTool=schedule'); 
+  await p.locator('.ty-card-0').waitFor({ timeout: 15000 }); await sleep(1500);
+  const box = p.locator('.ty-headcount-box');
+  const open = async (i = 0) => { await p.locator('.ty-card-' + i).click(); await box.waitFor(); return (await box.innerText()).replace(/\s+/g, ' '); };
+  let x = await open();
+  t('1 四格人數、名單先收起', x.includes('早班 共 3 人 2 正職 › 1 兼職 ›') && x.includes('晚班 共 4 人 1 正職 › 2 兼職 ›') && !x.includes('早正一'));
+  const tap = async i => { await box.locator('.ty-grp').nth(i).click(); return (await box.innerText()).replace(/\s+/g, ' '); };
+  let y = await tap(0); t('2 早班正職名單', y.includes('早正一 早正二') && !y.includes('早兼一'));
+  y = await tap(1); t('2b 早班兼職名單', y.includes('早兼一') && !y.includes('早正一'));
+  y = await tap(2); t('2c 晚班正職名單', y.includes('晚正一') && !y.includes('早兼一'));
+  y = await tap(3); t('2d 晚班兼職名單', y.includes('晚兼一 晚兼二'));
+  y = await tap(3); t('2e 再點一次收起', !y.includes('晚兼一'));
+  t('3 對不到帳號要列出', x.includes('未列入（對不到帳號） 1 人 臨時工'));
+  await tap(0);
+  t('4 視窗蓋在最上層且不超出畫面', await box.evaluate(el => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); }));
+  if (process.argv[2]) await sleep(1200); if (process.argv[2]) await p.screenshot({ path: process.argv[2] });
+  await box.locator('button', { hasText: '關閉' }).click(); await sleep(700); t('5 關閉', await box.count() === 0);
+  await p.locator('button', { hasText: '早班班表' }).click(); await sleep(800);
+  x = await open(); t('6 切到早班仍列兩班', x.includes('早班 共 3 人') && x.includes('晚班 共 4 人'));
+  await p.locator('.ty-headcount-mask').click({ position: { x: 196, y: 40 } }); await sleep(700); t('7 點背景關閉', await box.count() === 0);
+  const close = () => box.locator('button', { hasText: '關閉' }).click().then(() => sleep(600));
+  await p.locator('button', { hasText: '案場班表' }).click(); await sleep(800);
+  x = await open(1); t('9 今日出勤名單', x.includes('早班 2 人 正職 1 人 早正一B 兼職 1 人 早兼一B') && x.includes('晚班 3 人') && !x.includes('早正二') && !x.includes('晚兼二')); await close();
+  x = await open(2); t('10 今日休假名單帶假別', x.includes('早班 1 人 正職 1 人 早正二病') && x.includes('晚班 1 人') && x.includes('晚兼二排休') && !x.includes('早正一')); await close();
+  const days = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  x = await open(3); t('11 本月天數', x.includes('早正一上 ' + days + '・休 0') && x.includes('晚兼二上 0・休 ' + days));
+  t('12 名單長時可捲動、關閉鈕在畫面內', await box.locator('button').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+  if (process.argv[3]) { await sleep(900); await p.screenshot({ path: process.argv[3] }); }
+  await close();
+  t('8 無頁面錯誤', errs.length === 0); if (errs.length) console.log(errs);
+  await b.close(); srv.kill();
+  console.log(pass + '/' + (pass + fail)); process.exit(fail ? 1 : 0);
+})();
