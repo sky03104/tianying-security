@@ -945,7 +945,7 @@ document.getElementById('camInp').addEventListener('change',function(e){var f=e.
 // 但夜間近拍車牌（閃光燈打亮、背景全黑）壓縮後末位數字容易糊到AI看錯
 // （2026-07-27 實際案例：MEZ-8235 被誤讀成 MEZ-823），改回此設定救準確度。
 function compressImg(file){
-  return new Promise(function(resolve){
+  return new Promise(function(resolve,reject){
     var url=URL.createObjectURL(file);
     var img=new Image();
     img.onload=function(){
@@ -956,6 +956,7 @@ function compressImg(file){
       cvs.getContext('2d').drawImage(img,0,0,cvs.width,cvs.height);
       resolve({dataUrl:cvs.toDataURL('image/jpeg',0.78),previewUrl:url});
     };
+    img.onerror=function(){reject(new Error('照片讀取失敗，請重拍'));};
     img.src=url;
   });
 }
@@ -970,13 +971,18 @@ function enqueuePhoto(file){
   renderQueue();
 }
 
+// 辨識最多等這麼久：後端 AI 偶爾一次要 80 秒以上，網路斷掉時更是永遠不回，會卡住後面排隊的照片
+var OCR_TIMEOUT_MS=45000;
 async function runOCR(job){
+  var ctrl=window.AbortController?new AbortController():null;
+  var timer=null;
   try{
     var c=await compressImg(job.file);
     job.thumbUrl=c.previewUrl;
     if(curJob===job){document.getElementById('procThumb').src=c.previewUrl;setBar(35);setLbl('AI 辨識中…');}
 
-    var res=await fetch(PLATE_GAS_URL,{method:'POST',body:plateBody({action:'recognizePlate',imageBase64:c.dataUrl.split(',')[1],mimeType:'image/jpeg',type:job.type})});
+    if(ctrl)timer=setTimeout(function(){ctrl.abort();},OCR_TIMEOUT_MS);
+    var res=await fetch(PLATE_GAS_URL,{method:'POST',signal:ctrl?ctrl.signal:undefined,body:plateBody({action:'recognizePlate',imageBase64:c.dataUrl.split(',')[1],mimeType:'image/jpeg',type:job.type})});
     var json=await res.json();
     var plate=(json.plate||'').trim().toUpperCase();
     if(json.success && plate && plate!=='無法辨識' && plate.length>=3){
@@ -987,7 +993,11 @@ async function runOCR(job){
     }
   }catch(e){
     job.status='error';
-    job.debug='連線失敗（fetch 例外）：'+(e&&e.message?e.message:e);
+    job.debug=(e&&e.name==='AbortError')
+      ? '等了 '+(OCR_TIMEOUT_MS/1000)+' 秒沒有回應（AI 忙碌或網路不穩），請手動輸入'
+      : '連線失敗（fetch 例外）：'+(e&&e.message?e.message:e);
+  }finally{
+    if(timer)clearTimeout(timer);
   }
   renderQueue();
 }
@@ -1105,9 +1115,11 @@ function showManualEntry(){
 function sendManual(){
   var plate=document.getElementById('errPlate').value.trim().toUpperCase();
   if(!plate){showToast('⚠️ 請輸入車牌');return;}
+  var forFailedJob=!document.getElementById('errCard').classList.contains('manual');
   document.getElementById('errCard').classList.remove('show');
   document.getElementById('errCard').classList.remove('manual');
   doSubmit(plate);
+  if(forFailedJob){finishCurJob();return;} // 失敗那張已手動登記完，換下一張
   if(curJob){curJob.shownStatus=null;renderQueue();} // 復原被手動輸入蓋住的那張
 }
 
