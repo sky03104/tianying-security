@@ -141,7 +141,7 @@ const REPORT_GAS_URL      = 'https://script.google.com/macros/s/AKfycbwHXlwTMmJy
 // 任何工具（index.html或任一tool_*.html）的前端有改動 → 整數+1；
 // 任何工具的後端（內嵌GAS_CODE或獨立.gs檔）有改動 → 小數+1。
 // 純視覺標示，方便比對現場看到的是不是最新版本，改完任何工具記得同步更新這裡。
-const APP_VERSION = '104.62';
+const APP_VERSION = '105.62';
 
 /* ── 每人每月請假天數上限（2026-10-02 新增）──
    全部假別合計；待審核＋已核准都算、已拒絕不算；同一天重複申請只算一次。
@@ -1217,6 +1217,7 @@ function ok(obj) {
         const [stMod, setStMod] = useState(null);
         const [stFrm, setStFrm] = useState({ name: "", role: "staff", shift: "晚班", empId: "" });
         const [cfm, setCfm] = useState(null);
+        const [showCount, setShowCount] = useState(false); /* 點「總人數」跳出早晚班正職/兼職人數 */
         const [asUrl, setAsUrl] = useState("https://script.google.com/macros/s/AKfycbzs56InZLeaHiRJhy1alNfQwDyH0mXEV9t_WJxzfjTjIhf68DHgMiWVQvVG6vKrRZ2x1w/exec");
         const [syncS, setSyncS] = useState("idle");
         const [toast, setToast] = useState(null);
@@ -1518,6 +1519,42 @@ function ok(obj) {
                 }
             } catch (e) { }
             return null;
+        };
+        /* ── 總人數明細：正職／兼職看 APP 帳號的身分（班表本身沒有分），工號優先、對不到再用唯一同名帳號 ── */
+        const 是兼職_ = (st) => {
+            if (!userDb) return null;
+            const empId = st.empId || staffEmpIdMapRef.current[st.name] || '';
+            let acc = empId ? userDb[empId] : null;
+            if (!acc || acc.status !== 'active') {
+                const hits = Object.values(userDb).filter(a => a && a.name === st.name && a.status === 'active');
+                acc = hits.length === 1 ? hits[0] : null;
+            }
+            return acc && acc.status === 'active' ? acc.role === 'parttime' : null;
+        };
+        const 人數視窗_ = () => {
+            /* 兩班都要列：目前看的那份用畫面上的資料，另一班讀本機快取（開啟班表時兩班都抓過） */
+            const 名單 = (key, 班) => {
+                if (curShift === 'all') { const l = staff.filter(x => x.shift === 班); return l.length ? l : null; }
+                if (curShift === key) return staff;
+                const c = 讀班表快取_(key);
+                return c ? c.staff : null;
+            };
+            const 班別 = [['☀️ 早班', 名單('morning', '早班')], ['🌙 晚班', 名單('night', '晚班')]].map(([t, l]) => {
+                if (!l) return { t, 無資料: true };
+                const k = l.map(是兼職_);
+                return { t, 總: l.length, 正: k.filter(v => v === false).length, 兼: k.filter(v => v === true).length, 未: l.filter((x, i) => k[i] === null).map(x => x.name) };
+            });
+            const 格 = (n, l, c) => React.createElement("div", { style: { flex: 1, background: C.card, border: `1px solid ${C.cardBd}`, borderRadius: 9, padding: "9px 4px", textAlign: "center" } },
+                React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: c } }, n),
+                React.createElement("div", { style: { fontSize: 12, color: C.textDim } }, l));
+            return React.createElement("div", { className: "ty-headcount-mask", onClick: () => setShowCount(false), style: { position: "fixed", inset: 0, zIndex: 3000, background: "rgba(0,0,0,0.7)", display: "flex", alignItems: "center", justifyContent: "center", padding: 18 } },
+                React.createElement("div", { className: "ty-headcount-box", onClick: e => e.stopPropagation(), style: { width: "100%", maxWidth: 340, maxHeight: "85vh", overflowY: "auto", background: C.bg2, border: `1px solid ${C.gold}`, borderRadius: 14, padding: 16 } },
+                    React.createElement("div", { style: { fontSize: 15, fontWeight: 900, color: C.goldBri, marginBottom: 12 } }, "👥 人數明細"),
+                    班別.map(b => React.createElement("div", { key: b.t, style: { marginBottom: 12 } },
+                        React.createElement("div", { style: { fontSize: 13, fontWeight: 700, color: C.text, marginBottom: 6 } }, b.無資料 ? b.t + "（班表尚未載入）" : b.t + "　共 " + b.總 + " 人"),
+                        !b.無資料 && React.createElement("div", { style: { display: "flex", gap: 8 } }, 格(b.正, "正職", C.goldBri), 格(b.兼, "兼職", C.indigoBri)),
+                        !b.無資料 && b.未.length > 0 && React.createElement("div", { style: { fontSize: 11, color: C.warn, marginTop: 5, lineHeight: 1.6 } }, "未列入（對不到帳號）" + b.未.length + " 人：" + b.未.join("、")))),
+                    React.createElement("button", { onClick: () => setShowCount(false), style: { width: "100%", minHeight: 44, borderRadius: 10, border: `1px solid ${C.cardBd}`, background: C.card, color: C.text, fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" } }, "關閉")));
         };
         /* ── 切換班別：載入目標班別快取後再向雲端取最新（目前班別資料已由持久化 effect 寫入各自快取） ── */
         const switchShift = async (s) => {
@@ -2378,9 +2415,10 @@ function ok(obj) {
                         React.createElement("span", { style: { fontSize: 12, color: C.text } }, user.name))) : (React.createElement("button", { style: { display: "flex", alignItems: "center", gap: 7, background: C.card, borderRadius: 20, padding: "5px 11px", border: `1px solid ${C.cardBd}`, cursor: "pointer" }, onClick: () => setUser(null) },
                         React.createElement("div", { style: { width: 22, height: 22, borderRadius: 6, background: `linear-gradient(135deg,${rBg(user.role)},${rBg(user.role)}88)`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10, fontWeight: 900, color: "#fff" } }, ROLES[user.role][0]),
                         React.createElement("span", { style: { fontSize: 12, color: C.text } }, user.name))))),
-            React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 6, padding: "9px 12px" } }, [{ v: staff.length, l: "總人數", c: C.text, b: C.cardBd }, { v: todayOn, l: "今日出勤", c: C.goldBri, b: `${C.gold}55` }, { v: staff.length - todayOn, l: "今日休假", c: C.warn, b: `${C.warn}44` }, { v: `${M}月`, l: "當前月份", c: C.indigoBri, b: `${C.indigo}44` }].map((x, i) => (React.createElement("div", { key: i, style: { background: C.card, borderRadius: 9, padding: "9px 5px", textAlign: "center", border: `1px solid ${x.b}` } },
+            React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 6, padding: "9px 12px" } }, [{ v: staff.length, l: "總人數", c: C.text, b: C.cardBd }, { v: todayOn, l: "今日出勤", c: C.goldBri, b: `${C.gold}55` }, { v: staff.length - todayOn, l: "今日休假", c: C.warn, b: `${C.warn}44` }, { v: `${M}月`, l: "當前月份", c: C.indigoBri, b: `${C.indigo}44` }].map((x, i) => (React.createElement("div", { key: i, ...(i === 0 ? { role: "button", className: "ty-headcount", onClick: () => setShowCount(true) } : {}), style: { background: C.card, borderRadius: 9, padding: "9px 5px", textAlign: "center", border: `1px solid ${i === 0 ? C.gold : x.b}`, cursor: i === 0 ? "pointer" : "default" } },
                 React.createElement("div", { style: { fontSize: 18, fontWeight: 900, color: x.c } }, x.v),
-                React.createElement("div", { style: { fontSize: 9, color: C.textMute, marginTop: 2 } }, x.l))))),
+                React.createElement("div", { style: { fontSize: 9, color: C.textMute, marginTop: 2 } }, i === 0 ? x.l + " ›" : x.l))))),
+            showCount && 人數視窗_(),
             React.createElement("div", { style: { display: "flex", gap: 6, padding: "10px 12px 6px" } },
                 React.createElement("button", { style: { flex: 1, padding: "8px 4px", borderRadius: 9, cursor: "pointer", fontSize: 12, fontWeight: 700, fontFamily: "inherit", border: curShift === 'morning' ? `1.5px solid ${C.gold}` : `1px solid ${C.cardBd}`, background: curShift === 'morning' ? "rgba(212,168,0,0.18)" : C.card, color: curShift === 'morning' ? C.goldBri : C.textMute }, onClick: () => switchShift('morning') }, "☀️ 早班班表"),
                 React.createElement("button", { style: { flex: 1, padding: "8px 4px", borderRadius: 9, cursor: "pointer", fontSize: 12, fontWeight: 700, fontFamily: "inherit", border: curShift === 'night' ? `1.5px solid ${C.gold}` : `1px solid ${C.cardBd}`, background: curShift === 'night' ? "rgba(212,168,0,0.18)" : C.card, color: curShift === 'night' ? C.goldBri : C.textMute }, onClick: () => switchShift('night') }, "🌙 晚班班表"),
