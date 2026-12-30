@@ -37,9 +37,15 @@ const BUNDLE = { success: true, night: sheet(['晚正一', '晚兼一', '晚兼�
   const box = p.locator('.ty-headcount-box');
   const open = async (i = 0) => { await p.locator('.ty-card-' + i).click(); await box.waitFor(); return (await box.innerText()).replace(/\s+/g, ' '); };
   let x = await open();
-  t('1 早班名單', x.includes('早班 共 3 人 正職 2 人 早正一 早正二 兼職 1 人 早兼一'));
-  t('2 晚班名單', x.includes('晚班 共 4 人 正職 1 人 晚正一 兼職 2 人 晚兼一 晚兼二'));
+  t('1 四格人數、名單先收起', x.includes('早班 共 3 人 2 正職 › 1 兼職 ›') && x.includes('晚班 共 4 人 1 正職 › 2 兼職 ›') && !x.includes('早正一'));
+  const tap = async i => { await box.locator('.ty-grp').nth(i).click(); return (await box.innerText()).replace(/\s+/g, ' '); };
+  let y = await tap(0); t('2 早班正職名單', y.includes('早正一 早正二') && !y.includes('早兼一'));
+  y = await tap(1); t('2b 早班兼職名單', y.includes('早兼一') && !y.includes('早正一'));
+  y = await tap(2); t('2c 晚班正職名單', y.includes('晚正一') && !y.includes('早兼一'));
+  y = await tap(3); t('2d 晚班兼職名單', y.includes('晚兼一 晚兼二'));
+  y = await tap(3); t('2e 再點一次收起', !y.includes('晚兼一'));
   t('3 對不到帳號要列出', x.includes('未列入（對不到帳號） 1 人 臨時工'));
+  await tap(0);
   t('4 視窗蓋在最上層且不超出畫面', await box.evaluate(el => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); }));
   if (process.argv[2]) await sleep(1200); if (process.argv[2]) await p.screenshot({ path: process.argv[2] });
   await box.locator('button', { hasText: '關閉' }).click(); await sleep(700); t('5 關閉', await box.count() === 0);
