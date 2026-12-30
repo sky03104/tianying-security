@@ -141,7 +141,7 @@ const REPORT_GAS_URL      = 'https://script.google.com/macros/s/AKfycbwHXlwTMmJy
 // 任何工具（index.html或任一tool_*.html）的前端有改動 → 整數+1；
 // 任何工具的後端（內嵌GAS_CODE或獨立.gs檔）有改動 → 小數+1。
 // 純視覺標示，方便比對現場看到的是不是最新版本，改完任何工具記得同步更新這裡。
-const APP_VERSION = '105.62';
+const APP_VERSION = '106.62';
 
 /* ── 每人每月請假天數上限（2026-10-02 新增）──
    全部假別合計；待審核＋已核准都算、已拒絕不算；同一天重複申請只算一次。
@@ -545,6 +545,7 @@ const css = `
   .topbar-cn { font-size:15px; font-weight:900; letter-spacing:2px; line-height:1.1; }
   .topbar-cn span { color:var(--gold2); }
   .topbar-en { font-size:8px; color:var(--muted); letter-spacing:1.5px; }
+  .topbar-ver { font-size:9px; font-weight:700; color:var(--gold2); letter-spacing:1px; line-height:1.3; }
   .avatar { width:32px; height:32px; border-radius:50%;
     background:linear-gradient(135deg,var(--indigo),var(--indigo2));
     display:flex; align-items:center; justify-content:center; font-size:13px;
@@ -4955,7 +4956,8 @@ function App() {
                     React.createElement("div", { className: "topbar-cn" },
                         React.createElement("span", null, "\u5929\u9DF9"),
                         "\u4FDD\u5168"),
-                    React.createElement("div", { className: "topbar-en" }, "TIANYING SECURITY \u00B7 INTERNAL SYSTEM"))),
+                    React.createElement("div", { className: "topbar-en" }, "TIANYING SECURITY \u00B7 INTERNAL SYSTEM"),
+                    React.createElement("div", { className: "topbar-ver" }, "v" + APP_VERSION))),
             React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 8 } },
                 React.createElement("span", { style: { fontSize: 12, color: 'var(--muted)', display: 'none' } }, (_a = ROLES.find(r => r.id === (currentUser === null || currentUser === void 0 ? void 0 : currentUser.role))) === null || _a === void 0 ? void 0 : _a.label),
                 React.createElement("button", { onClick: () => openNews(), "aria-label": "公告與宣導事項", style: { position: 'relative', background: 'rgba(212,168,0,.12)', border: '1px solid rgba(212,168,0,.25)',
